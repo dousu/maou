@@ -1565,7 +1565,7 @@ wheels = [
 
 [[package]]
 name = "maou"
-version = "0.104.2"
+version = "0.104.3"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
@@ -1588,8 +1588,8 @@ cpu = [
     { name = "onnxruntime" },
     { name = "onnxruntime-tools" },
     { name = "onnxslim" },
-    { name = "torch", version = "2.11.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-4-maou-cpu') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
-    { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-4-maou-cpu') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
+    { name = "torch", version = "2.14.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-4-maou-cpu') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
+    { name = "torch", version = "2.14.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-4-maou-cpu') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
     { name = "torch-tb-profiler" },
     { name = "torchinfo" },
 ]
@@ -1694,9 +1694,9 @@ requires-dist = [
     { name = "tensorrt-cu12", marker = "extra == 'tensorrt-infer'", specifier = "==10.*" },
     { name = "tensorrt-dispatch-cu12", marker = "extra == 'tensorrt-infer'", specifier = "==10.*" },
     { name = "tensorrt-lean-cu12", marker = "extra == 'tensorrt-infer'", specifier = "==10.*" },
-    { name = "torch", marker = "extra == 'cpu'", specifier = ">=2.6.0,<=2.13.0", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "maou", extra = "cpu" } },
-    { name = "torch", marker = "extra == 'cuda'", specifier = ">=2.6.0,<=2.13.0", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "maou", extra = "cuda" } },
-    { name = "torch", marker = "extra == 'mpu'", specifier = ">=2.6.0,<=2.13.0", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "maou", extra = "mpu" } },
+    { name = "torch", marker = "extra == 'cpu'", specifier = ">=2.6.0,<2.15", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "maou", extra = "cpu" } },
+    { name = "torch", marker = "extra == 'cuda'", specifier = ">=2.6.0,<2.15", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "maou", extra = "cuda" } },
+    { name = "torch", marker = "extra == 'mpu'", specifier = ">=2.6.0,<2.15", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "maou", extra = "mpu" } },
     { name = "torch-tb-profiler", marker = "extra == 'cpu'", specifier = ">=0.4.3" },
     { name = "torch-tb-profiler", marker = "extra == 'cuda'", specifier = ">=0.4.3" },
     { name = "torch-tb-profiler", marker = "extra == 'mpu'", specifier = ">=0.4.3" },
@@ -2500,8 +2500,8 @@ dependencies = [
     { name = "psutil" },
     { name = "pyarrow" },
     { name = "pydata-google-auth" },
-    { name = "setuptools", version = "81.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or extra == 'extra-4-maou-cpu' or extra == 'extra-4-maou-cuda' or extra == 'extra-4-maou-mpu'" },
-    { name = "setuptools", version = "82.0.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.13' and extra != 'extra-4-maou-cpu' and extra != 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
+    { name = "setuptools", version = "81.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or extra == 'extra-4-maou-cuda' or extra == 'extra-4-maou-mpu'" },
+    { name = "setuptools", version = "82.0.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.13' and extra == 'extra-4-maou-cpu') or (python_full_version < '3.13' and extra != 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/10/8b/4e899f662b09c245193e90e729b7a25c255c7e3bebeb580f97489aca2e13/pandas_gbq-0.33.0.tar.gz", hash = "sha256:61357e11d73e0ae57cbff31e71fc3ed83da3d16b58b653f715b32ad760527e34", size = 76000, upload-time = "2026-01-05T21:47:09.195Z" }
 wheels = [
@@ -2977,8 +2977,8 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "google-auth" },
     { name = "google-auth-oauthlib" },
-    { name = "setuptools", version = "81.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or extra == 'extra-4-maou-cpu' or extra == 'extra-4-maou-cuda' or extra == 'extra-4-maou-mpu'" },
-    { name = "setuptools", version = "82.0.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.13' and extra != 'extra-4-maou-cpu' and extra != 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
+    { name = "setuptools", version = "81.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or extra == 'extra-4-maou-cuda' or extra == 'extra-4-maou-mpu'" },
+    { name = "setuptools", version = "82.0.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.13' and extra == 'extra-4-maou-cpu') or (python_full_version < '3.13' and extra != 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/3f/0d/455cb39f0d5a914412b57c55c6b16977c61a5ac74b615eea4fb0dc54e329/pydata-google-auth-1.9.1.tar.gz", hash = "sha256:0a51ce41c601ca0bc69b8795bf58bedff74b4a6a007c9106c7cbcdec00eaced2", size = 29814, upload-time = "2025-01-23T21:04:40.875Z" }
 wheels = [
@@ -3577,9 +3577,7 @@ resolution-markers = [
     "python_full_version >= '3.13' and extra != 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu'",
     "python_full_version < '3.13' and extra != 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu'",
     "python_full_version >= '3.13' and sys_platform != 'darwin' and extra == 'extra-4-maou-cpu' and extra != 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu'",
-    "python_full_version < '3.13' and sys_platform != 'darwin' and extra == 'extra-4-maou-cpu' and extra != 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu'",
     "python_full_version >= '3.13' and sys_platform == 'darwin' and extra == 'extra-4-maou-cpu' and extra != 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu'",
-    "python_full_version < '3.13' and sys_platform == 'darwin' and extra == 'extra-4-maou-cpu' and extra != 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu'",
     "python_full_version >= '3.13' and extra != 'extra-4-maou-cpu' and extra != 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0d/1c/73e719955c59b8e424d015ab450f51c0af856ae46ea2da83eba51cc88de1/setuptools-81.0.0.tar.gz", hash = "sha256:487b53915f52501f0a79ccfd0c02c165ffe06631443a886740b91af4b7a5845a", size = 1198299, upload-time = "2026-02-06T21:10:39.601Z" }
@@ -3592,7 +3590,9 @@ name = "setuptools"
 version = "82.0.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version < '3.13'",
+    "python_full_version < '3.13' and sys_platform != 'darwin' and extra == 'extra-4-maou-cpu' and extra != 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu'",
+    "python_full_version < '3.13' and sys_platform == 'darwin' and extra == 'extra-4-maou-cpu' and extra != 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu'",
+    "python_full_version < '3.13' and extra != 'extra-4-maou-cpu' and extra != 'extra-4-maou-cuda' and extra != 'extra-4-maou-mpu'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/82/f3/748f4d6f65d1756b9ae577f329c951cda23fb900e4de9f70900ced962085/setuptools-82.0.0.tar.gz", hash = "sha256:22e0a2d69474c6ae4feb01951cb69d515ed23728cf96d05513d36e42b62b37cb", size = 1144893, upload-time = "2026-02-08T15:08:40.206Z" }
 wheels = [
@@ -3686,7 +3686,8 @@ dependencies = [
     { name = "packaging" },
     { name = "pillow" },
     { name = "protobuf" },
-    { name = "setuptools", version = "81.0.0", source = { registry = "https://pypi.org/simple" } },
+    { name = "setuptools", version = "81.0.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.13' and extra == 'extra-4-maou-cuda') or (python_full_version < '3.13' and extra == 'extra-4-maou-mpu') or (python_full_version >= '3.13' and extra == 'extra-4-maou-cpu') or (extra != 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (extra != 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu')" },
+    { name = "setuptools", version = "82.0.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.13' and extra == 'extra-4-maou-cpu') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
     { name = "tensorboard-data-server" },
     { name = "werkzeug" },
 ]
@@ -3853,61 +3854,6 @@ wheels = [
 
 [[package]]
 name = "torch"
-version = "2.11.0"
-source = { registry = "https://download.pytorch.org/whl/cpu" }
-resolution-markers = [
-    "python_full_version >= '3.13' and sys_platform == 'darwin'",
-    "python_full_version < '3.13' and sys_platform == 'darwin'",
-]
-dependencies = [
-    { name = "filelock", marker = "sys_platform == 'darwin'" },
-    { name = "fsspec", marker = "sys_platform == 'darwin'" },
-    { name = "jinja2", marker = "sys_platform == 'darwin'" },
-    { name = "networkx", marker = "sys_platform == 'darwin'" },
-    { name = "setuptools", version = "81.0.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
-    { name = "sympy", marker = "sys_platform == 'darwin'" },
-    { name = "typing-extensions", marker = "sys_platform == 'darwin'" },
-]
-wheels = [
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:43b35116802c85fb88d99f4a396b8bd4472bfca1dd82e69499e5a4f9b8b4e252", upload-time = "2026-03-23T15:16:58Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:442ec9dc78592564fdad69cf0beaa9da2f82ab810ccb4f13903869a90bf3f15d", upload-time = "2026-03-23T15:17:02Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0-cp313-cp313t-macosx_11_0_arm64.whl", hash = "sha256:cc3a195701bba2239c313ee311487f80f8aaebe9e89b9073dddbcf2f93b5a0ba", upload-time = "2026-03-23T15:17:06Z" },
-]
-
-[[package]]
-name = "torch"
-version = "2.11.0+cpu"
-source = { registry = "https://download.pytorch.org/whl/cpu" }
-resolution-markers = [
-    "python_full_version >= '3.13' and sys_platform != 'darwin'",
-    "python_full_version < '3.13' and sys_platform != 'darwin'",
-]
-dependencies = [
-    { name = "filelock", marker = "sys_platform != 'darwin'" },
-    { name = "fsspec", marker = "sys_platform != 'darwin'" },
-    { name = "jinja2", marker = "sys_platform != 'darwin'" },
-    { name = "networkx", marker = "sys_platform != 'darwin'" },
-    { name = "setuptools", version = "81.0.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'darwin'" },
-    { name = "sympy", marker = "sys_platform != 'darwin'" },
-    { name = "typing-extensions", marker = "sys_platform != 'darwin'" },
-]
-wheels = [
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp312-cp312-linux_s390x.whl", hash = "sha256:2db3ae5404e32cb42b5fcbd94f13607761eaec0cf1687fde95095289d1e26cfb", upload-time = "2026-04-28T00:06:06Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:70ecb2659af6373b7c5336e692e665605b0201ea21ff51aaea47e1d75ea6b5aa", upload-time = "2026-04-28T00:06:14Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:f82e2ae20c1545bb03997d1cc3143d94e14b800038669ee1aca45808a9acc338", upload-time = "2026-04-28T00:06:24Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp312-cp312-win_amd64.whl", hash = "sha256:1abeaa46fa7532ed35ed79146f4de5d7a9d4b30462c98052ea4ddfe781ea3eca", upload-time = "2026-04-28T00:06:34Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp313-cp313-linux_s390x.whl", hash = "sha256:d1eff25ccc454faf21c9666c81bfab8e405e87c12d300708d4559620bc191a36", upload-time = "2026-04-28T00:06:42Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:48b3e21a311445acdd0b27f13830e21d93adef70d4721e051e9f059baeb9b8f9", upload-time = "2026-04-28T00:06:51Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:45025d7752dbc6b4c784c03afaee9c5f19730ce084b2e43fc9a2fe1677d9ff86", upload-time = "2026-04-28T00:07:02Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp313-cp313-win_amd64.whl", hash = "sha256:ed70d4a4fc9f8b826c02fa1a9800a83820fb2fa6ae607680b53390f9ef394d85", upload-time = "2026-04-28T00:07:12Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp313-cp313t-linux_s390x.whl", hash = "sha256:65d427a196ab0abe359b93c5bffedd76ded02df2b1b1d2d9f11a2609b69f426a", upload-time = "2026-04-28T00:07:19Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp313-cp313t-manylinux_2_28_aarch64.whl", hash = "sha256:8f13dc7075ae04ca5f876a9f40b4e47522a04c23e30824b4409f42a3f3e57aa4", upload-time = "2026-04-28T00:07:27Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp313-cp313t-manylinux_2_28_x86_64.whl", hash = "sha256:8713bb8679376ea0ec25742100b6cfb8447e0904c48bddefb9eb0ac1abbfa60a", upload-time = "2026-04-28T00:07:37Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp313-cp313t-win_amd64.whl", hash = "sha256:62ec1f1694c185f601eab74eb7fc0e8e10c64c06ae82f13c3592774c231c4877", upload-time = "2026-04-28T00:07:47Z" },
-]
-
-[[package]]
-name = "torch"
 version = "2.11.0+cu128"
 source = { registry = "https://download.pytorch.org/whl/cu128" }
 resolution-markers = [
@@ -3943,6 +3889,60 @@ wheels = [
     { url = "https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp313-cp313t-manylinux_2_28_aarch64.whl", hash = "sha256:cd1cf1005c5fe419194ee294b7b584ba5ad0f2fb1778b3fe5a7b9c3f4617ddbc", upload-time = "2026-04-27T17:50:01Z" },
     { url = "https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp313-cp313t-manylinux_2_28_x86_64.whl", hash = "sha256:74b628dbc71603977b09f4e140792c6e997081a35ef3421555f3f6e201b81210", upload-time = "2026-04-27T17:50:42Z" },
     { url = "https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp313-cp313t-win_amd64.whl", hash = "sha256:c2a5984deba8e001d166bf9cb83b8351f63a28b009e1a2fa0e4bbf08c90b259b", upload-time = "2026-04-27T17:52:32Z" },
+]
+
+[[package]]
+name = "torch"
+version = "2.14.1"
+source = { registry = "https://download.pytorch.org/whl/cpu" }
+resolution-markers = [
+    "python_full_version >= '3.13' and sys_platform == 'darwin'",
+    "python_full_version < '3.13' and sys_platform == 'darwin'",
+]
+dependencies = [
+    { name = "filelock", marker = "sys_platform == 'darwin'" },
+    { name = "fsspec", marker = "sys_platform == 'darwin'" },
+    { name = "jinja2", marker = "sys_platform == 'darwin'" },
+    { name = "networkx", marker = "sys_platform == 'darwin'" },
+    { name = "setuptools", version = "81.0.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.13' and sys_platform == 'darwin' and extra == 'extra-4-maou-cpu') or (python_full_version < '3.13' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (python_full_version < '3.13' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (python_full_version < '3.13' and extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu') or (sys_platform != 'darwin' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (sys_platform != 'darwin' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (sys_platform != 'darwin' and extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu') or (extra != 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
+    { name = "setuptools", version = "82.0.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.13' and sys_platform == 'darwin' and extra == 'extra-4-maou-cpu') or (python_full_version >= '3.13' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (python_full_version >= '3.13' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (sys_platform != 'darwin' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (sys_platform != 'darwin' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (sys_platform != 'darwin' and extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu') or (extra != 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
+    { name = "sympy", marker = "sys_platform == 'darwin'" },
+    { name = "typing-extensions", marker = "sys_platform == 'darwin'" },
+]
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:9cf3082d25560efb1eef921871595227c0cf305abb7761ca45b6b988ef6cdd45", upload-time = "2026-09-30T19:50:32Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:82762c7527079f1e17a771684362ed51400e3bc72942df30217e40f27c6816d7", upload-time = "2026-09-30T19:50:39Z" },
+]
+
+[[package]]
+name = "torch"
+version = "2.14.1+cpu"
+source = { registry = "https://download.pytorch.org/whl/cpu" }
+resolution-markers = [
+    "python_full_version >= '3.13' and sys_platform != 'darwin'",
+    "python_full_version < '3.13' and sys_platform != 'darwin'",
+]
+dependencies = [
+    { name = "filelock", marker = "sys_platform != 'darwin'" },
+    { name = "fsspec", marker = "sys_platform != 'darwin'" },
+    { name = "jinja2", marker = "sys_platform != 'darwin'" },
+    { name = "networkx", marker = "sys_platform != 'darwin'" },
+    { name = "setuptools", version = "81.0.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.13' and sys_platform != 'darwin' and extra == 'extra-4-maou-cpu') or (python_full_version < '3.13' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (python_full_version < '3.13' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (python_full_version < '3.13' and extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu') or (sys_platform == 'darwin' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (sys_platform == 'darwin' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (extra != 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
+    { name = "setuptools", version = "82.0.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.13' and sys_platform != 'darwin' and extra == 'extra-4-maou-cpu') or (python_full_version >= '3.13' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (python_full_version >= '3.13' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (sys_platform == 'darwin' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda') or (sys_platform == 'darwin' and extra == 'extra-4-maou-cpu' and extra == 'extra-4-maou-mpu') or (extra != 'extra-4-maou-cpu' and extra == 'extra-4-maou-cuda' and extra == 'extra-4-maou-mpu')" },
+    { name = "sympy", marker = "sys_platform != 'darwin'" },
+    { name = "typing-extensions", marker = "sys_platform != 'darwin'" },
+]
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-linux_s390x.whl", hash = "sha256:6b06a7f6275c5fdecaf1dbf5546f0820b024a97785575bb99e3d9930d83cd86b", upload-time = "2026-09-30T19:47:30Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:2af649994b36dffc627175c3f306d9e513a309b58d4619ac7107577613336454", upload-time = "2026-09-30T19:47:36Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:5a6363570c753812540a05eb82380e329469cbe668643e88111414c12627711f", upload-time = "2026-09-30T19:47:44Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-win_amd64.whl", hash = "sha256:c52adc3bd526ff7fc5bdcc58fc4a76e6214d09951b646ffe5256ebd7ba60cef1", upload-time = "2026-09-30T19:47:50Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-win_arm64.whl", hash = "sha256:2f8162c6b265eaf2b0bdd6bef20e96cece430f308e1477a32d0aef51e472124c", upload-time = "2026-09-30T19:47:55Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp313-cp313-linux_s390x.whl", hash = "sha256:4b323c71a5ac184485c87d694842157b1eb217c425ad69761dafd379d1590521", upload-time = "2026-09-30T19:47:59Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:783a3dec10d272e40ed3f1a05ec228400300d3229b8f7521a9327645fae88646", upload-time = "2026-09-30T19:48:06Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:331fa474e26e428e2e6af1143b2fdab19cee492d7d21897b8899ce1c14755662", upload-time = "2026-09-30T19:48:15Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp313-cp313-win_amd64.whl", hash = "sha256:4eec5a4fadd7a18f9c75b97fdb374fbb579ce4b1604bf66eeb14dc2201d54def", upload-time = "2026-09-30T19:48:22Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp313-cp313-win_arm64.whl", hash = "sha256:a46884e8b38cbdf5af8d4fdd39223a5fa97491419c3417c93f9b3e28749fa356", upload-time = "2026-09-30T19:48:27Z" },
 ]
 
 [[package]]
