@@ -1,6 +1,6 @@
 ---
-status: pending          # pending | approved | applied | rejected
-applied_in:              # commit SHA, filled when status becomes applied
+status: applied          # pending | approved | applied | rejected
+applied_in: 931e2f51       # commit SHA, filled when status becomes applied
 date: 2026-12-05
 target: [docs/dependency_management.md]
 risk: low
