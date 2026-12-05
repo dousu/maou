@@ -1059,11 +1059,7 @@ impl Board {
         }
 
         // 3. 開き王手候補 (KH: blockers_for_king(them) & pieces(us))．
-        if self.compute_discoverers(us, king_sq).is_not_empty() {
-            return true;
-        }
-
-        false
+        self.compute_discoverers(us, king_sq).is_not_empty()
     }
 
     /// ビットボード演算のみで1手詰めを判定する(do_move/undo_move 不要)．
@@ -2731,8 +2727,7 @@ impl Board {
 
         // 持ち駒
         for color in [Color::Black, Color::White] {
-            for kind in 0..7 {
-                let count = self.hand[color.index()][kind];
+            for (kind, &count) in self.hand[color.index()].iter().enumerate() {
                 if count > 0 {
                     hash ^= ZOBRIST.hand_hash(color, kind, count as usize);
                 }

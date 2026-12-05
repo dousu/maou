@@ -642,10 +642,10 @@ pub fn from_hcp(hcp: &Hcp) -> Result<Board, HcpError> {
 /// Bitboard の popcount を利用して O(1) で計算する．
 fn count_on_board(board: &Board, base_pt: PieceType) -> usize {
     let mut count = 0u32;
-    for color_idx in 0..2 {
-        count += board.piece_bb[color_idx][base_pt as usize].count();
+    for color_bb in &board.piece_bb {
+        count += color_bb[base_pt as usize].count();
         if let Some(promoted) = base_pt.promoted() {
-            count += board.piece_bb[color_idx][promoted as usize].count();
+            count += color_bb[promoted as usize].count();
         }
     }
     count as usize

@@ -275,7 +275,7 @@ fn pext(src: u64, mask: u64) -> u64 {
         let mut bit = 0u32;
         let mut m = mask;
         while m != 0 {
-            let lsb = m & m.wrapping_neg();
+            let lsb = m.isolate_lowest_one();
             if src & lsb != 0 {
                 result |= 1u64 << bit;
             }
