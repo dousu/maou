@@ -183,13 +183,13 @@ explicit = true
 
 [[tool.uv.index]]
 name = "pytorch-cuda"
-url = "https://download.pytorch.org/whl/cu128"
+url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 ```
 
 `explicit = true` は「`[tool.uv.sources]` で明示的に指定されたパッケージ以外はこのindexから取得しない」という指定です．これがないと，他のパッケージまでPyTorchのindexから解決されてしまいます．
 
-この設定により，`cuda` extraを指定してインストールする際に，PyTorch公式のリポジトリからCUDA 12.8対応のバージョンがインストールされます．
+この設定により，`cuda` extraを指定してインストールする際に，PyTorch公式のリポジトリからCUDA 13.0対応のバージョンがインストールされます．CUDA 13 の実行には NVIDIA ドライバ 580 以上が必要です．
 
 また，`cpu` / `cuda` / `mpu` は同じ `torch` を別indexから引くため共存できません．uvにはこれを宣言する仕組みがあり，以下のように排他を明示しています：
 

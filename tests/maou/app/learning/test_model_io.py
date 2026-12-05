@@ -20,6 +20,11 @@ from maou.app.learning.setup import ModelFactory
 # onnxruntime が公式対応する範囲 (1.24 では 25 まで) を超えると読み込みを
 # 拒否される．本番の export と同じ opset に揃える．
 _ONNX_OPSET = _export_opset()
+# IR version も同じ理由で本番に揃える．``helper.make_model`` の既定は onnx が
+# 知る最新 (onnx 1.22 では 13) だが，onnxruntime(-gpu) 1.22 が読めるのは 10 まで
+# (uv の lock では tensorrt-infer の ``==1.22.*`` が cuda extra にも効く)．
+# 本番の TorchScript エクスポーター (``dynamo=False``) は IR 9 を書く (torch 2.14)．
+_ONNX_IR_VERSION = 9
 
 
 def test_format_parameter_count_millions() -> None:
@@ -366,6 +371,7 @@ class TestDedupeIdenticalNodes:
             opset_imports=[
                 helper.make_opsetid("", _ONNX_OPSET)
             ],
+            ir_version=_ONNX_IR_VERSION,
         )
 
     def test_removes_exact_duplicate(self) -> None:
@@ -472,6 +478,7 @@ class TestAssertOnnxLoadable:
             opset_imports=[
                 helper.make_opsetid("", _ONNX_OPSET)
             ],
+            ir_version=_ONNX_IR_VERSION,
         )
         onnx.save(model, good)
 
