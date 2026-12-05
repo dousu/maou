@@ -1565,7 +1565,7 @@ wheels = [
 
 [[package]]
 name = "maou"
-version = "0.104.1"
+version = "0.104.2"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
@@ -1576,6 +1576,7 @@ dependencies = [
     { name = "plotly" },
     { name = "polars" },
     { name = "psutil" },
+    { name = "pyarrow" },
     { name = "tqdm" },
 ]
 
@@ -1689,6 +1690,7 @@ requires-dist = [
     { name = "polars", specifier = ">=1.0.0" },
     { name = "psutil", specifier = ">=6.0.0" },
     { name = "py7zr", marker = "extra == 'fetch'", specifier = ">=0.21.0" },
+    { name = "pyarrow", specifier = ">=15.0.0" },
     { name = "tensorrt-cu12", marker = "extra == 'tensorrt-infer'", specifier = "==10.*" },
     { name = "tensorrt-dispatch-cu12", marker = "extra == 'tensorrt-infer'", specifier = "==10.*" },
     { name = "tensorrt-lean-cu12", marker = "extra == 'tensorrt-infer'", specifier = "==10.*" },

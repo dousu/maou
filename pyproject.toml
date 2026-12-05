@@ -1,6 +1,6 @@
 [project]
 name = "maou"
-version = "0.104.1"
+version = "0.104.2"
 description = "Shogi AI"
 authors = [
     {name = "Your Name", email = "your.email@example.com"}
@@ -15,6 +15,9 @@ dependencies = [
     "google-crc32c>=1.6.0",
     "psutil>=6.0.0",
     "polars>=1.0.0",
+    # Polars → Rust (maou_io) の受け渡しは pyarrow の RecordBatch
+    # (`df.to_arrow()`)．polars も他の本体依存も pyarrow を連れてこない
+    "pyarrow>=15.0.0",
     "duckdb (>=1.4.3,<2.0.0)",
     "plotly>=6.5.0,<8.0.0",
 ]
