@@ -8,7 +8,15 @@ members = [
     "rust/maou_convert",
     "rust/maou_usi",
 ]
+# 差し替え用に置いた第三者 crate はワークスペースに入れない (lint / profile を継承させない)
+exclude = ["third_party/ort-sys"]
 resolver = "2"
+
+# ort-sys の build script を cargo 1.100 の build-dir 新レイアウトに合わせた
+# コピーで差し替える (third_party/ort-sys/MAOU_PATCH.md)．ort は onnxruntime
+# 1.22 との ABI 一致のため `=2.0.0-rc.10` に固定しており，上げて直せない
+[patch.crates-io]
+ort-sys = { path = "third_party/ort-sys" }
 
 [workspace.dependencies]
 pyo3 = { version = "0.28", features = ["extension-module"] }

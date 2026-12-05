@@ -53,12 +53,13 @@ static TABLES: LazyLock<PathKeyTables> = LazyLock::new(|| {
             t.move_to[sq][d] = splitmix64(&mut s);
         }
     }
-    for d in 0..MAX_PLY {
-        t.promote[d] = splitmix64(&mut s);
+    // 乱数を引く順序は添字ループと同じ (行優先) — 表の値を変えない
+    for v in t.promote.iter_mut() {
+        *v = splitmix64(&mut s);
     }
-    for pr in 0..HAND_KINDS {
-        for d in 0..MAX_PLY {
-            t.dropped_pr[pr][d] = splitmix64(&mut s);
+    for row in t.dropped_pr.iter_mut() {
+        for v in row.iter_mut() {
+            *v = splitmix64(&mut s);
         }
     }
     t

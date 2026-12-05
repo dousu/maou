@@ -28,16 +28,17 @@ impl ZobristTable {
             turn: rng.next(),
         };
 
-        for piece_idx in 0..ZOBRIST_BOARD_IDS {
-            for sq in 0..81 {
-                table.board[piece_idx][sq] = rng.next();
+        // 乱数を引く順序は添字ループと同じ (行優先) — 表の値を変えない
+        for row in table.board.iter_mut() {
+            for v in row.iter_mut() {
+                *v = rng.next();
             }
         }
 
-        for color in 0..2 {
-            for kind in 0..HAND_KINDS {
-                for count in 0..MAX_HAND_STATES {
-                    table.hand[color][kind][count] = rng.next();
+        for per_color in table.hand.iter_mut() {
+            for per_kind in per_color.iter_mut() {
+                for v in per_kind.iter_mut() {
+                    *v = rng.next();
                 }
             }
         }

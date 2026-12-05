@@ -379,7 +379,7 @@ fn summarize_ab(outcomes: &[GameOutcome], paired: bool) -> AbSummary {
     let mut pairs_tied = 0u32;
     let mut pairs_b_ahead = 0u32;
     if paired {
-        for chunk in outcomes.chunks_exact(2) {
+        for chunk in outcomes.as_chunks::<2>().0 {
             let d = a_score(&chunk[0]) + a_score(&chunk[1]) - 1.0;
             if d > 0.0 {
                 pairs_a_ahead += 1;
