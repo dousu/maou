@@ -28,6 +28,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
+use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
@@ -89,6 +90,22 @@ pub struct OnnxEvaluator {
     pad_buckets: bool,
 }
 
+/// プロセスで共有する ONNX Runtime の環境を返す．
+///
+/// ort は 1 プロセスに環境を 1 つしか作れない (2 つ目の `build` はエラー) ので，
+/// 最初の呼び出しで作ったものを保持して使い回す．並行に呼ばれても二重に
+/// 作らないよう Mutex で直列化する．
+fn ort_environment() -> ort::Result<Environment> {
+    static ENV: Mutex<Option<Environment>> = Mutex::new(None);
+    let mut guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(env) = guard.as_ref() {
+        return Ok(env.clone());
+    }
+    let env = ort::init().build()?;
+    *guard = Some(env.clone());
+    Ok(env)
+}
+
 impl OnnxEvaluator {
     /// ONNX モデルファイルから評価器を作る．
     pub fn from_file(path: impl AsRef<Path>, options: &OnnxOptions) -> ort::Result<Self> {
@@ -106,7 +123,7 @@ impl OnnxEvaluator {
         }
 
         #[allow(unused_mut)]
-        let mut builder = Session::builder()?
+        let mut builder = Session::builder(&ort_environment()?)?
             .with_optimization_level(GraphOptimizationLevel::Level3)?
             .with_intra_threads(options.intra_threads.max(1))?;
 
@@ -114,7 +131,7 @@ impl OnnxEvaluator {
         // いずれも初期化失敗は即エラー (静かなフォールバックで計測を誤らせない)
         #[cfg(feature = "onnx-tensorrt")]
         if options.use_tensorrt {
-            use ort::execution_providers::TensorRTExecutionProvider;
+            use ort::ep::TensorRT as TensorRTExecutionProvider;
             let cache_dir = options
                 .trt_engine_cache_dir
                 .clone()
@@ -137,7 +154,7 @@ impl OnnxEvaluator {
         }
         #[cfg(feature = "onnx-cuda")]
         if options.use_cuda {
-            use ort::execution_providers::CUDAExecutionProvider;
+            use ort::ep::CUDA as CUDAExecutionProvider;
             builder = builder.with_execution_providers([CUDAExecutionProvider::default()
                 .build()
                 .error_on_failure()])?;

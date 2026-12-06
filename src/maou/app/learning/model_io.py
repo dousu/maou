@@ -76,12 +76,14 @@ def _assert_onnx_loadable(onnx_path: Path) -> None:
 
 
 # 出力した ONNX を実際に読む最古の onnxruntime が受け付ける opset の上限．
-# 本番の Rust エンジン (maou_search) は ort crate 経由で onnxruntime 1.22 を
-# 静的リンクしており (pyproject.toml の onnxruntime-gpu==1.22.* 固定と同じ理由)，
-# 1.22 が読めるのは opset 22 まで．Python 側の onnxruntime (1.24 は 25 まで)
-# を基準にすると，``_assert_onnx_loadable`` は通るのにエンジンで読めない
-# モデルが出荷される．
-_ONNX_RUNTIME_MAX_OPSET = 22
+# 本番の Rust エンジン (maou_search) は ort crate 経由で onnxruntime 1.31 を
+# 静的リンクしており (pyproject.toml の onnxruntime-gpu==1.31.* 固定と同じ理由)，
+# 1.31 が読めるのは opset 26 まで (27 以上は読み込みを拒否する．実測)．
+# さらに TensorRT EP の ONNX パーサ (tensorrt-cu13 10.16) が受け付けるのは
+# opset 9-24 なので，両者の小さい方の 24 を上限とする．
+# Python 側の onnxruntime は版が固定されていないため，こちらを基準にすると
+# ``_assert_onnx_loadable`` は通るのにエンジンで読めないモデルが出荷されうる．
+_ONNX_RUNTIME_MAX_OPSET = 24
 
 
 def _torch_exporter_max_opset() -> int:

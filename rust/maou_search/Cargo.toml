@@ -1,6 +1,6 @@
 [package]
 name = "maou_search"
-version = "0.32.0"
+version = "0.33.0"
 edition = "2021"
 description = "MCTS-based single-position search engine for shogi (pure Rust, batched evaluation)"
 
@@ -17,7 +17,7 @@ onnx-tensorrt = ["onnx", "ort/tensorrt"]
 
 [dependencies]
 maou_shogi = { path = "../maou_shogi" }
-ort = { version = "=2.0.0-rc.10", optional = true }
+ort = { version = "=2.0.0-rc.15", optional = true }
 
 [[example]]
 name = "onnx_bench"
