@@ -153,10 +153,11 @@ class Stage2DataGenerationUseCase:
                     """
                 )
 
-            row = conn.execute(
+            # duckdb 2.x は結果を取り切るまで接続を占有するので fetchall
+            rows = conn.execute(
                 "SELECT COUNT(*) FROM unique_hcps"
-            ).fetchone()
-            total_unique: int = row[0] if row is not None else 0
+            ).fetchall()
+            total_unique: int = int(rows[0][0]) if rows else 0
         finally:
             conn.close()
 
@@ -200,11 +201,12 @@ class Stage2DataGenerationUseCase:
 
         conn = duckdb.connect(str(db_path))
         try:
-            count_row = conn.execute(
+            # duckdb 2.x は結果を取り切るまで接続を占有するので fetchall
+            count_rows = conn.execute(
                 "SELECT COUNT(*) FROM unique_hcps"
-            ).fetchone()
+            ).fetchall()
             total_count: int = (
-                count_row[0] if count_row is not None else 0
+                int(count_rows[0][0]) if count_rows else 0
             )
 
             output_files: list[Path] = []
