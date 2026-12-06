@@ -1,6 +1,6 @@
 ---
-status: pending          # pending | approved | applied | rejected
-applied_in:              # commit SHA, filled when status becomes applied
+status: applied          # pending | approved | applied | rejected
+applied_in: a41efa5e       # commit SHA, filled when status becomes applied
 date: 2026-12-06
 target: [docs/dependency_management.md, docs/design/position-search/benchmarking.md, docs/colab-cli-notes.md, docs/testing-guide.md]
 risk: low
