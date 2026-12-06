@@ -226,7 +226,7 @@ uv run python -c pass     # 拡張ビルドを温めるだけ
   コンパイル中は**無出力で数分〜数十分黙る**．`pgrep -f rustc` で進行中か
   確認できる．
 - **本当に失敗** — 1分程度で `hint:` / `help:` ブロックを出して終了する．
-  例: `tensorrt-cu12-libs` の sdist ビルドは `nvidia-smi` を要求するため
+  例: `tensorrt-cu13-libs` (旧 `tensorrt-cu12-libs`) の sdist ビルドは `nvidia-smi` を要求するため
   CPU only 環境では失敗しうる (2026-08-09 に一度観測，同日の再試行では
   再現しなかった)．
 

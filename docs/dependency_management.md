@@ -39,8 +39,8 @@ maouプロジェクトでは，以下の4種類のextrasを定義しています
 学習を伴わない推論のみの環境向けに，torchを含まない軽量なextraを用意しています：
 
 - **cpu-infer**: CPU推論用 (onnxruntime のみ)
-- **onnx-gpu-infer**: GPU推論用 (onnxruntime-gpu==1.22.*)
-- **tensorrt-infer**: TensorRT推論用 (onnxruntime-gpu==1.22.*, tensorrt-cu12==10.* ほか)
+- **onnx-gpu-infer**: GPU推論用 (onnxruntime-gpu==1.31.*)
+- **tensorrt-infer**: TensorRT推論用 (onnxruntime-gpu==1.31.*, tensorrt-cu13==10.* ほか)
 
 `onnx-gpu-infer` / `tensorrt-infer` のバージョンが固定されているのは意図的です．Rust wheel (`maou_search`) が ort crate 経由で onnxruntime を静的リンクしており，実行時に dlopen される provider の `.so` が**静的コアと同一版でないとABI不一致でロードに失敗する**ためです．
 
@@ -48,11 +48,16 @@ maouプロジェクトでは，以下の4種類のextrasを定義しています
 
 | ort | onnxruntime | TensorRT |
 |---|---|---|
-| `=2.0.0-rc.10` (現在) | 1.22 | 10系 |
-| `=2.0.0-rc.13` | 1.28 | 11系 |
+| `=2.0.0-rc.10` | 1.22 (CUDA 12) | 10系 |
+| `=2.0.0-rc.15` (現在) | 1.31 (CUDA 13 のみ) | 10系 |
+
+ort は rc.13 から CUDA 13 のバイナリしか配っていない．provider は CUDA
+ライブラリを soname (`libcudart.so.13` など) で探し，Colab では torch 同梱の
+nvidia ライブラリで解決するので，**ort の CUDA 版は torch の CUDA 版
+(uv index `pytorch-cuda`) に合わせる**．
 
 `ort` が `=` で厳密固定されているのはこのためです．**`ort` を上げるときは `pyproject.toml` の
-`onnxruntime-gpu` / `tensorrt-cu12` と `uv.lock` の解決版も必ず同時に合わせる必要があります**．
+`onnxruntime-gpu` / `tensorrt-cu13` と `uv.lock` の解決版も必ず同時に合わせる必要があります**．
 
 ### 依存更新時の落とし穴 (2026-08-04 に実際に踏んだ)
 
@@ -64,7 +69,7 @@ Dependabot がこの結合を知らずに片側だけ更新し，以下が同時
    揃えるには明示的な upgrade が要る：
 
    ```bash
-   uv lock --upgrade-package onnxruntime-gpu --upgrade-package tensorrt-cu12
+   uv lock --upgrade-package onnxruntime-gpu --upgrade-package tensorrt-cu13
    ```
 
 2. **`pyproject.toml` だけ更新して `uv.lock` を再生成し忘れる**と，
