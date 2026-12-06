@@ -11,7 +11,7 @@ members = [
 resolver = "2"
 
 [workspace.dependencies]
-pyo3 = { version = "0.28", features = ["extension-module"] }
+pyo3 = { version = "0.29", features = ["extension-module"] }
 polars = { version = "0.53", features = [
     "lazy",
     "ipc",
@@ -27,9 +27,9 @@ polars = { version = "0.53", features = [
     "dtype-date",  # Used for timestamp fields
     # u64 is a core type, no feature flag needed
 ] }
-arrow = { version = "59.3", features = ["ipc", "ipc_compression"] }
-arrow-pyarrow = { version = "59.0" }
-numpy = { version = "0.28" }
+arrow = { version = "60.2", features = ["ipc", "ipc_compression"] }
+arrow-pyarrow = { version = "60.2" }
+numpy = { version = "0.29" }
 thiserror = "2.0"
 rustc-hash = "2.1"
 arrayvec = "0.7"

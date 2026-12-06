@@ -1,6 +1,6 @@
 [project]
 name = "maou"
-version = "0.105.0"
+version = "0.105.1"
 description = "Shogi AI"
 authors = [
     {name = "Your Name", email = "your.email@example.com"}
@@ -18,7 +18,7 @@ dependencies = [
     # Polars → Rust (maou_io) の受け渡しは pyarrow の RecordBatch
     # (`df.to_arrow()`)．polars も他の本体依存も pyarrow を連れてこない
     "pyarrow>=15.0.0",
-    "duckdb (>=1.4.3,<2.0.0)",
+    "duckdb (>=2.0.1,<3.0.0)",
     "plotly>=6.5.0,<8.0.0",
 ]
 
@@ -161,7 +161,7 @@ dev = [
     # **適用ルール集合 = ruff の版**であり，版を上げると検出結果が変わる．
     # 範囲指定にすると `uv lock --upgrade` で暗黙に変わるため == で固定する．
     # 上げるときは docs/code-quality.md の差分検証手順に従うこと．
-    "ruff==0.16.5",
+    "ruff==0.17.3",
     "types-tqdm>=4.67.0.20250809",
     "mypy>=1.18.2",
     "google-cloud-storage>=3.4.1",

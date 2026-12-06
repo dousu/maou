@@ -641,10 +641,11 @@ class IntermediateDataStore:
         self._flush_buffer()
         self._flush_sparse_buffer()
 
-        result = self._conn.execute(
+        # duckdb 2.x は結果を取り切るまで接続を占有するので fetchall で取り切る
+        rows = self._conn.execute(
             "SELECT COUNT(*) FROM intermediate_data"
-        ).fetchone()
-        return result[0] if result else 0
+        ).fetchall()
+        return int(rows[0][0]) if rows else 0
 
     def get_database_size(self) -> int:
         """Get current size of DuckDB database file in bytes.
@@ -892,7 +893,8 @@ class IntermediateDataStore:
             DuckDBから直接変換されたPolars DataFrame
         """
         assert self._conn is not None
-        return self._conn.execute(
+        # duckdb 2.x の接続には .pl() が無いので relation (sql) から変換する
+        relation = self._conn.sql(
             """
             SELECT hash_id, count, win_count,
                    move_label_indices, move_label_values,
@@ -902,8 +904,10 @@ class IntermediateDataStore:
             ORDER BY hash_id
             LIMIT ? OFFSET ?
             """,
-            (limit, offset),
-        ).pl()
+            params=(limit, offset),
+        )
+        assert relation is not None
+        return relation.pl()
 
     @staticmethod
     def _numpy_2d_to_list_series(
