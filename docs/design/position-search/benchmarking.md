@@ -57,7 +57,7 @@ GitHub Actions の **Build Wheel** ワークフローが main push ごとに統�
 Release **`latest`** に添付する (旧 `latest-gpu` は廃止 —
 reviews/2026-07-16-unified-wheel-build.md)．Colab では以下だけで実 NN 探索が
 動く (Rust toolchain / cargo ビルド不要)．**provider ライブラリは pip の
-onnxruntime-gpu (wheel の静的リンク onnxruntime と同版 1.22 に pin 済み) の
+onnxruntime-gpu (wheel の静的リンク onnxruntime と同版 1.31 に pin 済み) の
 `capi/` から供給**するため，別途 tarball の wget は不要．
 
 ```python
@@ -67,8 +67,8 @@ onnxruntime-gpu (wheel の静的リンク onnxruntime と同版 1.22 に pin 済
 
 ```python
 # 1. wheel + GPU 推論依存を pip 一発で取得 (実行中の Python 版に合う wheel を
-#    自動選択)．maou[tensorrt-infer] が onnxruntime-gpu==1.22.* (provider .so を
-#    capi/ に同梱) と tensorrt-cu12==10.* (libnvinfer.so.10) を版一致で引く．
+#    自動選択)．maou[tensorrt-infer] が onnxruntime-gpu==1.31.* (provider .so を
+#    capi/ に同梱) と tensorrt-cu13==10.* (libnvinfer.so.10) を版一致で引く．
 #    maou search は cshogi/torch を使わないため numpy 2.x のまま (衝突なし)．
 import json, sys, urllib.request
 rel = json.load(urllib.request.urlopen(
@@ -117,9 +117,9 @@ with open("/etc/ld.so.conf.d/maou.conf", "w") as f:
 # dfpn は王手手段がなく即終了するため通常は無視できる)．
 ```
 
-- provider の版は wheel の静的リンク onnxruntime (1.22 系) と一致させてある
+- provider の版は wheel の静的リンク onnxruntime (1.31 系) と一致させてある
   (`maou[tensorrt-infer]` の pin)．ズレると dlopen 時に ABI 不一致で落ちる．
-  `maou[tensorrt-infer]` は onnxruntime-gpu / tensorrt-cu12 系のみを引き，
+  `maou[tensorrt-infer]` は onnxruntime-gpu / tensorrt-cu13 系のみを引き，
   cshogi (numpy<1.27 を強制) を含まないので Colab の numpy 2.x を保つ．
 - onnx_bench でのバッチ/スレッド掃引を行う場合は従来どおり以下の cargo
   ビルド手順を使う (bench バイナリは wheel に含まれない)．
@@ -191,8 +191,8 @@ CUDA EP 比 約 2.2×)．feature `onnx-tensorrt` でビルドし，TensorRT ラ�
 
 ```python
 # TensorRT ランタイム．onnxruntime バイナリが要求するのは 10 系
-# (libnvinfer.so.10)．pip の最新は 11 系なので pin が必須 (2026-07 検証済み)
-!pip install "tensorrt-cu12==10.*"
+# (libnvinfer.so.10)．pip の最新は 11 系なので pin が必須 (cu13 は 2026-12 確認)
+!pip install "tensorrt-cu13==10.*"
 
 # ライブラリを ldconfig に登録する (環境変数伝播に依存しない確実な方法．
 # SONAME で登録されるためファイル名の版番号差異も吸収される)
@@ -240,15 +240,16 @@ ort はビルド時に `target/<profile>/`，`target/<profile>/deps/`，
 
 CUDA EP は cuDNN 9 / cuBLAS 等を要求する．Colab では torch 同梱の nvidia pip
 パッケージ (`.../dist-packages/nvidia/*/lib`) にあるため，§4 セル 5 の
-`nvidia_libs` で解決する．
+`nvidia_libs` で解決する．provider は CUDA 13 (`libcudart.so.13` /
+`libcublas.so.13`) を要求するので，torch が cu12 版の環境では解決しない．
 
 ### `libnvinfer.so.10: cannot open shared object file`
 
 onnxruntime の TensorRT EP はビルド時ダウンロードされた onnxruntime バイナリと
 **同じメジャー版の TensorRT** を要求する (現行 10 系)．pin なしの
-`pip install tensorrt-cu12` は **11 系が入り** (`tensorrt_libs/` 内が
+`pip install tensorrt-cu13` は **11 系が入り** (`tensorrt_libs/` 内が
 `*.so.11.*` になる)，どうパスを通しても解決しない．
-`pip install "tensorrt-cu12==10.*"` で 10 系に入れ替えること
+`pip install "tensorrt-cu13==10.*"` で 10 系に入れ替えること
 (`ls .../tensorrt_libs/ | grep libnvinfer.so.10` で確認できる)．
 
 パス解決は `LD_LIBRARY_PATH` より **ldconfig 登録が確実** (§4 参照)．

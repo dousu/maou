@@ -17,13 +17,13 @@ from maou.app.learning.setup import ModelFactory
 
 # 手組みの ONNX モデルに付ける opset．``helper.make_model`` の既定は
 # インストール済み onnx が知る最新 opset (onnx 1.22 では 27) になり，
-# onnxruntime が公式対応する範囲 (1.24 では 25 まで) を超えると読み込みを
+# onnxruntime が公式対応する範囲 (1.31 では 26 まで) を超えると読み込みを
 # 拒否される．本番の export と同じ opset に揃える．
 _ONNX_OPSET = _export_opset()
 # IR version も同じ理由で本番に揃える．``helper.make_model`` の既定は onnx が
-# 知る最新 (onnx 1.22 では 13) だが，onnxruntime(-gpu) 1.22 が読めるのは 10 まで
-# (uv の lock では tensorrt-infer の ``==1.22.*`` が cuda extra にも効く)．
-# 本番の TorchScript エクスポーター (``dynamo=False``) は IR 9 を書く (torch 2.14)．
+# 知る最新 (onnx 1.22 では 13) で，onnxruntime 1.31 もそこまでは読めるが，
+# 古い onnxruntime では読めない版がある．本番の TorchScript エクスポーター
+# (``dynamo=False``) が書く IR 9 (torch 2.14) に揃えておく．
 _ONNX_IR_VERSION = 9
 
 

@@ -217,7 +217,8 @@ VM 上で Rust をビルドしない．`main` への push ごとに GitHub Actio
   § "Colab (GPU)" を正とし，ここに複製しない．**
 - 同じ版数の wheel を差し替えるときは `pip install --force-reinstall --no-deps`
   (版数が同じだと再インストールされない．`docs/design/usi-engine/verification.md`)．
-- `maou[cuda]` は `torch>=2.6.0,<=2.11.0` を要求する．Colab 同梱の torch が範囲外だと
+- `maou[cuda]` は `torch>=2.6.0,<2.15` を要求する (Colab 同梱は 2.14.1+cu130 で範囲内．
+  2026-12-06 確認)．Colab 同梱の torch が範囲外だと
   再インストールが走って時間を食うので，`pip show torch` を先に見て計画に織り込む．
 - 導入後は `pip show maou` の版数と，その wheel を作った `main` の commit SHA を
   worklog に記録する (§9)．

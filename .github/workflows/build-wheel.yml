@@ -83,8 +83,8 @@ jobs:
           - **Cargo features**: onnx-cuda, onnx-tensorrt (単一配布 wheel．
             CPU-only 環境でもそのまま動作し，ONNX CPU 推論可)
           - GPU 実行時要件: \`pip install 'maou[tensorrt-infer] @ <wheel>'\` が
-            onnxruntime-gpu 1.22 (provider .so) + tensorrt-cu12 10 系を版一致で
-            揃える (CUDA 12 環境)．手順: docs/design/position-search/benchmarking.md
+            onnxruntime-gpu 1.31 (provider .so) + tensorrt-cu13 10 系を版一致で
+            揃える (CUDA 13 環境．NVIDIA ドライバ 580 以上)．手順: docs/design/position-search/benchmarking.md
           EOF
           if gh release view latest >/dev/null 2>&1; then
             # delete が反映されなかった場合の in-place 更新フォールバック．
