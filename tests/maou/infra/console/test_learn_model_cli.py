@@ -223,3 +223,57 @@ def test_stage3_with_stage3_data_path_routes_to_multi_stage(
     assert result.exit_code == 0, result.output
     assert "stage3_data_config" in captured_kwargs
     assert captured_kwargs["stage3_data_config"] is not None
+
+
+def test_resume_training_from_is_passed_to_multi_stage(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """--resume-training-from が learn_multi_stage へ渡る．"""
+    runner = CliRunner()
+    captured_kwargs: dict[str, Any] = {}
+
+    def fake_learn_multi_stage(**kwargs: Any) -> str:
+        captured_kwargs.update(kwargs)
+        return "{}"
+
+    monkeypatch.setattr(
+        learn_model.learn,
+        "learn_multi_stage",
+        fake_learn_multi_stage,
+    )
+    stage3_dir = tmp_path / "stage3"
+    stage3_dir.mkdir()
+    stage3_file = stage3_dir / "data.feather"
+    stage3_file.touch()
+    monkeypatch.setattr(
+        learn_model,
+        "FileSystem",
+        type(
+            "FakeFS",
+            (),
+            {
+                "collect_files": staticmethod(
+                    lambda p, ext=None: [stage3_file]
+                )
+            },
+        ),
+    )
+    state = tmp_path / "training_state.pt"
+    state.touch()
+
+    result = runner.invoke(
+        learn_model.learn_model,
+        [
+            "--stage",
+            "3",
+            "--stage3-data-path",
+            str(stage3_dir),
+            "--no-streaming",
+            "--resume-training-from",
+            str(state),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert captured_kwargs["resume_training_from"] == state
