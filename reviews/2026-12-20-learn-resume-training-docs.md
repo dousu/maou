@@ -1,6 +1,6 @@
 ---
-status: approved         # pending | approved | applied | rejected
-applied_in:              # commit SHA, filled when status becomes applied
+status: applied          # pending | approved | applied | rejected
+applied_in: b2acfa2f # commit SHA, filled when status becomes applied
 date: 2026-12-20
 target: [docs/commands/learn_model.md]
 risk: low
