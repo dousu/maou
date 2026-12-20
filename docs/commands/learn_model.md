@@ -112,9 +112,18 @@ ViTエンコーダのGPU活性化メモリを約93%削減するオプション�
 | --- | --- | --- |
 | `--save-split-params` | `false` | Save backbone and head parameters as separate `.pt` files (for mix-and-match loading via `--resume-backbone-from` etc.). |
 | `--resume-backbone-from PATH` | optional | Backbone parameter file to resume training from.【F:src/maou/infra/console/learn_model.py†L418-L422】 |
+| `--resume-training-from PATH` | optional | Stage 3 の学習状態ファイル (`--model-dir` の `training_state.pt`．epoch の終わりごとに上書きされる) から，次の epoch へ続ける．モデル / optimizer / LR スケジューラ / early stopping の状態と run id (モデル名・TensorBoard の出力先) を引き継ぐ．`--stage 3` のみ．学習設定が保存時と違えば `ValueError`．`--adaptive-batch` とは併用不可． |
 | `--log-dir PATH` / `--model-dir PATH` | defaults `./logs`, `./models` | Created automatically when missing so TensorBoard and checkpoints always have a target directory.【F:src/maou/interface/learn.py†L249-L266】 |
 | `--output-gcs` + `--gcs-bucket-name` + `--gcs-base-path` | optional | Uploads checkpoints and TensorBoard runs to Google Cloud Storage when the `gcp` extra is installed.【F:src/maou/infra/console/learn_model.py†L416-L520】 |
 | `--output-s3` + `--s3-bucket-name` + `--s3-base-path` | optional | Same behavior for AWS S3, gated behind the `aws` extra.【F:src/maou/infra/console/learn_model.py†L416-L520】 |
+
+`--model-dir` には epoch の終わりごとに `training_state.pt` (約 240 MB，
+vit-19.8m + AdamW の場合) が上書きされる．再開した run は重み・optimizer・
+LR・early stopping の経過を通しの run と同じ状態から続けるが，persistent
+worker の streaming DataLoader では worker の seed がプロセス起動時に決まる
+ため，データの並びは通しの run と一致しない．状態ファイルが置かれていても
+自動では再開しない (同じ `--model-dir` を使い回したときに古い run へ
+繋がらないように，再開は明示する)．
 
 Only one cloud output provider can be active; the CLI warns when extras are
 missing and continues with local-only writes.【F:src/maou/infra/console/learn_model.py†L416-L520】
@@ -213,3 +222,6 @@ uv run maou learn-model \
   - 検証メトリクスに `policy_empty_target_rate` を追加．
     policy 教師が全ゼロ (= 勾配を生まない) 行の割合を報告する
 - **2026-03-13**: `--value-target-mode` を追加 (2026-08-04 に削除)
+- **2026-12-20**: `--resume-training-from` を追加
+  - epoch の終わりごとに `model_dir/training_state.pt` を書き，そこから次の epoch へ再開する
+  - 2026-02-23 に削除した `--resume-from` (重みだけを読むレガシーオプション) とは別物．optimizer / LR スケジューラ / early stopping の状態も戻す

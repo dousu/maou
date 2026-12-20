@@ -294,6 +294,7 @@ def learn(
     policy_target_mode: PolicyTargetMode = PolicyTargetMode.WIN_RATE,
     gradient_accumulation_steps: int = 1,
     adaptive_batch_config: AdaptiveBatchConfig | None = None,
+    resume_training_from: Path | None = None,
 ) -> str:
     """Train neural network model on Shogi data.
 
@@ -345,6 +346,9 @@ def learn(
             Effective batch size = batch_size × gradient_accumulation_steps.
         adaptive_batch_config: Adaptive batch size の設定．
             GNS に基づいて gradient_accumulation_steps を動的に調整する．
+        resume_training_from: epoch 境界の学習状態ファイル
+            (``model_dir/training_state.pt``)．指定すると次の epoch から
+            再開する．学習設定は保存時と同じでなければならない．
 
     Returns:
         JSON string with training results
@@ -558,6 +562,7 @@ def learn(
         policy_target_mode=policy_target_mode,
         gradient_accumulation_steps=gradient_accumulation_steps,
         adaptive_batch_config=adaptive_batch_config,
+        resume_training_from=resume_training_from,
     )
 
     learning_result = Learning(
@@ -1027,6 +1032,7 @@ def learn_multi_stage(
     policy_target_mode: PolicyTargetMode = PolicyTargetMode.WIN_RATE,
     gradient_accumulation_steps: int = 1,
     adaptive_batch_config: AdaptiveBatchConfig | None = None,
+    resume_training_from: Path | None = None,
 ) -> str:
     """Execute multi-stage training workflow.
 
@@ -1092,6 +1098,8 @@ def learn_multi_stage(
             Effective batch size = batch_size × gradient_accumulation_steps.
         adaptive_batch_config: Adaptive batch size の設定(Stage 3のみ)．
             GNS に基づいて gradient_accumulation_steps を動的に調整する．
+        resume_training_from: Stage 3 の学習状態ファイル．指定すると
+            次の epoch から再開する (``stage="3"`` のときだけ指定できる)．
 
     Returns:
         JSON string with training results
@@ -1111,6 +1119,13 @@ def learn_multi_stage(
     if stage not in ("1", "2", "3", "all"):
         raise ValueError(
             f"Invalid stage: {stage}. Must be '1', '2', '3', or 'all'"
+        )
+
+    # 学習状態から再開できるのは Stage 3 単体だけ (Stage 1/2 は保存しない)
+    if resume_training_from is not None and stage != "3":
+        raise ValueError(
+            "resume_training_from requires stage '3', "
+            f"got stage {stage!r}"
         )
 
     # test_ratio は Stage 3 の learn() でしか検証されていなかったため，
@@ -1402,6 +1417,7 @@ def learn_multi_stage(
             policy_target_mode=policy_target_mode,
             gradient_accumulation_steps=gradient_accumulation_steps,
             adaptive_batch_config=adaptive_batch_config,
+            resume_training_from=resume_training_from,
         )
         results_dict["stages_completed"].append("stage3")
         results_dict["stage3_result"] = stage3_result

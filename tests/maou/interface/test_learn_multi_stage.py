@@ -3,6 +3,8 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from maou.app.learning.multi_stage_training import (
     StageResult,
     TrainingStage,
@@ -962,3 +964,57 @@ class TestStageSpecificLearningRate:
         mock_run_stage2.assert_called_once()
         call_kwargs = mock_run_stage2.call_args
         assert call_kwargs.kwargs.get("learning_rate") == 0.001
+
+
+class TestResumeTrainingFrom:
+    """resume_training_from は Stage 3 単体でだけ受け付ける．"""
+
+    @pytest.mark.parametrize("stage", ["1", "2", "all"])
+    def test_rejects_other_stages(
+        self, stage: str, tmp_path: Path
+    ) -> None:
+        from maou.interface.learn import learn_multi_stage
+
+        with pytest.raises(
+            ValueError, match="requires stage '3'"
+        ):
+            learn_multi_stage(
+                stage=stage,
+                model_dir=tmp_path,
+                resume_training_from=tmp_path
+                / "training_state.pt",
+            )
+
+    @patch("maou.interface.learn.learn")
+    @patch(
+        "maou.interface.learn.MultiStageTrainingOrchestrator"
+    )
+    @patch("maou.interface.learn.ModelFactory")
+    @patch("maou.interface.learn.DeviceSetup")
+    def test_stage3_passes_it_to_learn(
+        self,
+        mock_device_setup: MagicMock,
+        mock_model_factory: MagicMock,
+        mock_orchestrator_cls: MagicMock,
+        mock_learn: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        from maou.interface.learn import learn_multi_stage
+
+        mock_learn.return_value = '{"Result": "Finish"}'
+        state = tmp_path / "training_state.pt"
+
+        learn_multi_stage(
+            stage="3",
+            stage3_data_config=StageDataConfig(
+                create_datasource=lambda: MagicMock(),
+                array_type="hcpe",
+            ),
+            model_dir=tmp_path,
+            resume_training_from=state,
+        )
+
+        assert (
+            mock_learn.call_args.kwargs["resume_training_from"]
+            == state
+        )

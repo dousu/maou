@@ -26,7 +26,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 # 偽の `maou learn-model`．epoch 1 と 3 で「改善」してモデルを保存し，
-# epoch 4 で早期終了の行を出す．FAKE_RC で exit code を変える．
+# epoch 4 で早期終了の行を出す．epoch ごとに training_state.pt を書く．
+# --resume-training-from があれば，その状態に書かれた epoch の次から走る．
+# FAKE_RC で exit code を変える．
 FAKE_LEARN = textwrap.dedent(
     """
     import json, os, sys
@@ -38,7 +40,12 @@ FAKE_LEARN = textwrap.dedent(
     logs = Path(args[args.index("--log-dir") + 1])
     (logs / "vit_training_log_x").mkdir(parents=True, exist_ok=True)
     (logs / "vit_training_log_x" / "events.out").write_bytes(b"ev")
-    for epoch in (1, 2, 3, 4):
+    first = 1
+    if "--resume-training-from" in args:
+        state = Path(args[args.index("--resume-training-from") + 1])
+        first = int(state.read_text()) + 1
+        print(f"INFO Resuming training from {state}: next epoch {first}")
+    for epoch in range(first, 5):
         print(f"INFO EPOCH {epoch}:")
         print("progress " * 50)
         print(f"INFO LOSS train 0.5 valid 0.4 gap +0.1000")
@@ -47,6 +54,8 @@ FAKE_LEARN = textwrap.dedent(
                 p = models / f"model_20261205_000000_vit-19.8m_{epoch}{suffix}.onnx"
                 p.write_bytes(b"onnx")
                 print(f"INFO Saving model to {p}")
+        # 中身の長さを変える (rsync は大きさと秒単位の時刻が同じなら飛ばす)
+        (models / "training_state.pt").write_text(f"{epoch}\\n")
     rc = int(os.environ.get("FAKE_RC", "0"))
     if rc:
         print("ERROR Error occurred")
@@ -154,6 +163,56 @@ class TestWorker:
         assert "set a new TAG" in str(
             _drive_status(env["drive"])["error"]
         )
+
+    def test_resumes_from_the_training_state_on_drive(
+        self, env: dict[str, Path]
+    ) -> None:
+        """同じ TAG で流し直すと，Drive の学習状態から続ける．"""
+        drive = env["drive"]
+        models = drive / job_mod.model_rel()
+        models.mkdir(parents=True)
+        for suffix in ("", "_fp16"):
+            (
+                models
+                / f"model_20261205_000000_vit-19.8m_1{suffix}.onnx"
+            ).write_bytes(b"onnx")
+        (models / job_mod.TRAINING_STATE_NAME).write_text("2")
+        logs = drive / job_mod.log_rel() / "vit_training_log_x"
+        logs.mkdir(parents=True)
+        (logs / "events.0").write_bytes(b"ev0")
+        job = _drive_job(drive)
+        job.mkdir(parents=True)
+        (job / "learn_summary.txt").write_text(
+            "INFO EPOCH 1:\nINFO EPOCH 2:\nINFO EPOCH 3:\n"
+        )
+
+        assert job_mod.worker() == 0
+
+        args = json.loads(env["argv"].read_text())
+        assert args[
+            args.index("--resume-training-from") + 1
+        ] == str(env["work"] / job_mod.state_rel())
+        status = _drive_status(drive)
+        assert status["phase"] == "done"
+        assert status["resumed"] is True
+        # 再開前に保存した epoch 1 も Drive に残る
+        assert status["saved_epochs"] == [1, 3]
+        assert (
+            models / job_mod.TRAINING_STATE_NAME
+        ).read_text() == "4\n"
+        assert (logs / "events.0").is_file()
+        summary = (
+            (job / "learn_summary.txt").read_text().splitlines()
+        )
+        assert summary[:3] == [
+            "INFO EPOCH 1:",
+            "INFO EPOCH 2:",
+            "INFO EPOCH 3:",
+        ]
+        assert any(
+            "Resuming training from" in x for x in summary
+        )
+        assert summary.count("INFO EPOCH 3:") == 2
 
     def test_failure_evacuates_saved_models(
         self,
@@ -266,4 +325,27 @@ class TestCheck:
         assert (
             "[PASS] train data matches preprocess record" in out
         )
-        assert "[PASS] model dir is empty" in out
+        assert "[PASS] model dir is new or resumable" in out
+
+    def test_used_model_dir_passes_only_with_a_training_state(
+        self,
+        env: dict[str, Path],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        models = env["drive"] / job_mod.model_rel()
+        models.mkdir(parents=True)
+        (models / "model_old_5_fp16.onnx").write_bytes(b"old")
+        job_mod.check()
+        assert (
+            "[FAIL] model dir is new or resumable"
+            in capsys.readouterr().out
+        )
+
+        (models / job_mod.TRAINING_STATE_NAME).write_bytes(
+            b"st"
+        )
+        job_mod.check()
+        assert (
+            "[PASS] model dir is new or resumable"
+            in capsys.readouterr().out
+        )

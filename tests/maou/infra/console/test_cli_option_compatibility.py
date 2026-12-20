@@ -66,6 +66,7 @@ def test_learn_model_options_available_in_benchmark_training() -> (
         "stage3-validation-data-path",  # 検証データ分割（benchmark不要）
         "resume-from",  # チェックポイント再開（不要）
         "resume-backbone-from",  # コンポーネント別再開（不要）
+        "resume-training-from",  # epoch 境界からの学習再開（不要）
         "stage1-threshold",  # Stage 1閾値（不要）
         "stage2-threshold",  # Stage 2閾値（不要）
         "stage1-max-epochs",  # Stage 1最大エポック（不要）

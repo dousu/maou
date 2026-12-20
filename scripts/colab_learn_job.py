@@ -17,9 +17,10 @@ from google.colab import drive; drive.mount("/content/drive")
 
 ### セル B — 点検 (投入の前に)
 
-学習は起こさない．前処理の判定 (`verdict: ok`)・入力・出力先が空か・
-wheel (`maou[cuda]`)・torch から GPU が見えるかを見て PASS / FAIL を出す．
-**ALL PASS でなければ投入しない** (学習は約 20 時間かかり，途中から再開できない)．
+学習は起こさない．前処理の判定 (`verdict: ok`)・入力・出力先が空か
+(または再開できるか)・wheel (`maou[cuda]`)・torch から GPU が見えるかを
+見て PASS / FAIL を出す．**ALL PASS でなければ投入しない**
+(学習は約 20 時間かかる)．
 
 ```python
 from google.colab import drive; drive.mount("/content/drive")
@@ -46,11 +47,18 @@ from google.colab import drive; drive.mount("/content/drive")
 4. 終わったら最終同期し，`Early stopping:` 行と最後に保存された epoch を
    STATUS に書いてから，猶予のあと VM を unassign する
 
-## 途中から再開できない
+## 落ちたら同じ TAG のまま流し直す (epoch の区切りから再開)
 
-`learn-model` は optimizer / scheduler の状態を保存しないので，落ちたら
-最初からやり直しになる．やり直すときは **`TAG` を新しくする** (モデル /
-ログのフォルダは学習 1 回ごとに分ける．点検は出力先が空でないと落ちる)．
+`learn-model` は epoch の終わりごとに `training_state.pt` (モデル /
+optimizer / LR スケジューラ / early stopping の状態) をモデルのフォルダへ
+上書きし，それも `SYNC_EVERY_MIN` ごとに Drive へ逃がす．VM が消えたり
+コンピューティングユニットが尽きたりしたら，**`TAG` を変えずに**
+セル B → セル C を流し直す．ワーカーは Drive のモデル / ログを取り戻し，
+`--resume-training-from` で最後に Drive へ逃がした epoch の次から続ける．
+失うのは最後の同期より後の分だけ (最大で 1 epoch + `SYNC_EVERY_MIN`)．
+
+`training_state.pt` が無いのにモデルのフォルダが空でない (古い wheel の
+学習の残り) ときは再開できないので，**`TAG` を新しくする**．
 `--epoch` を減らして時間を稼ぐことはしない (Cosine の LR スケジュールが
 変わり，基準 run と比べられなくなる)．
 """
@@ -91,7 +99,8 @@ BACKBONE_REL = (
 )
 #: モデル / ログの出力名．`maou_test/models/models_<TAG>` /
 #: `maou_test/logs/logs_<TAG>` / `maou_test/jobs/learn_<TAG>`．
-#: **学習 1 回ごとに新しくする** (やり直しでも同じ値を使わない)．
+#: **新しい学習ごとに新しくする**．落ちた学習を続けるときは変えない
+#: (同じ TAG で流し直すと `training_state.pt` から再開する)．
 TAG = "20261205"
 #: learn-model の引数 (入出力パスと backbone 以外)．基準 run レシピ
 #: (Arm 1 の A / B と同一．`maou_test/jobs/arm1b_20261026_1539/diag/driver_log.txt`)．
@@ -118,6 +127,8 @@ LEARN_ARGS: tuple[str, ...] = (
     "--policy-target-mode", "weighted",
 )  # fmt: skip
 
+#: learn-model が epoch の終わりごとに書く学習状態 (再開に使う)．
+TRAINING_STATE_NAME = "training_state.pt"
 #: 学習中にモデル / ログ / 要約を Drive へ送る間隔 (分)．
 SYNC_EVERY_MIN = 30.0
 #: 学習プロセスの生存を見る間隔 (秒)．
@@ -166,6 +177,7 @@ SUMMARY_PATTERNS: tuple[str, ...] = (
     "LOSS train",
     "Stage 3 Epoch",
     "Early stopping",
+    "Resuming training from",
     "Saving model to",
     "Error occurred",
     "Traceback",
@@ -199,6 +211,10 @@ def log_rel() -> str:
     return f"maou_test/logs/logs_{TAG}"
 
 
+def state_rel() -> str:
+    return f"{model_rel()}/{TRAINING_STATE_NAME}"
+
+
 def status_path() -> Path:
     return job_dir() / "STATUS"
 
@@ -213,6 +229,11 @@ def learn_log() -> Path:
 
 def summary_path() -> Path:
     return job_dir() / "learn_summary.txt"
+
+
+def earlier_summary_path() -> Path:
+    """再開前の試行の要約 (Drive の `learn_summary.txt` を取り戻したもの)．"""
+    return job_dir() / "learn_summary_before_resume.txt"
 
 
 def pidfile() -> Path:
@@ -364,9 +385,20 @@ def collect_diag() -> None:
 
 
 def write_summary() -> None:
-    """learn.log から判定に要る行だけを `learn_summary.txt` に書く．"""
+    """learn.log から判定に要る行だけを `learn_summary.txt` に書く．
+
+    再開した学習では，再開前の試行の要約を先頭に残す (learn.log は
+    VM ごとに消えるので，前の試行の行は Drive の要約にしか無い)．
+    """
     if not learn_log().exists():
         return
+    earlier = (
+        earlier_summary_path()
+        .read_text(errors="replace")
+        .splitlines()
+        if earlier_summary_path().exists()
+        else []
+    )
     lines = [
         line
         for line in learn_log()
@@ -374,7 +406,7 @@ def write_summary() -> None:
         .splitlines()
         if any(p in line for p in SUMMARY_PATTERNS)
     ]
-    summary_path().write_text("\n".join(lines) + "\n")
+    summary_path().write_text("\n".join(earlier + lines) + "\n")
 
 
 def sync_job_dir(final: bool = False) -> bool:
@@ -589,8 +621,17 @@ def fail(error: str) -> int:
 # =====================================================================
 # ワーカー (nohup の別プロセスで走る本体)
 # =====================================================================
-def learn_cmd() -> list[str]:
-    """learn-model のコマンドライン (入出力パス + `LEARN_ARGS`)．"""
+def learn_cmd(resume: bool = False) -> list[str]:
+    """learn-model のコマンドライン (入出力パス + `LEARN_ARGS`)．
+
+    Args:
+        resume: `training_state.pt` から再開するか．
+    """
+    resume_args = (
+        ["--resume-training-from", str(WORK / state_rel())]
+        if resume
+        else []
+    )
     return [
         *MAOU_CMD,
         "learn-model",
@@ -604,6 +645,7 @@ def learn_cmd() -> list[str]:
         str(WORK / log_rel()),
         "--resume-backbone-from",
         str(WORK / BACKBONE_REL),
+        *resume_args,
         *LEARN_ARGS,
     ]
 
@@ -621,13 +663,19 @@ def worker() -> int:
     )
     log(f"=== learn job start (tag {TAG}) on {TRAIN_REL}")
 
-    # 別の学習の成果物と混ぜない (途中から再開はできないので，やり直しは TAG を変える)
+    # この TAG の出力が Drive にあれば，学習状態から続ける．学習状態の
+    # 無い出力 (古い wheel の学習の残り) とは混ぜない
     n_prev, _ = tree_size(DRIVE / model_rel())
-    if n_prev:
-        return fail(
-            f"{model_rel()} on Drive already has {n_prev} file(s); "
-            "set a new TAG"
-        )
+    resume = n_prev > 0
+    if resume:
+        if not (DRIVE / state_rel()).is_file():
+            return fail(
+                f"{model_rel()} on Drive already has {n_prev} file(s) "
+                f"but no {TRAINING_STATE_NAME} to resume from; "
+                "set a new TAG"
+            )
+        log(f"  resuming from {state_rel()} on Drive")
+        set_status(resumed=True)
 
     install_wheel()
 
@@ -635,9 +683,21 @@ def worker() -> int:
         if not fetch(rel):
             return fail(f"fetch failed: {rel}")
 
+    if resume:
+        # モデル / ログを取り戻す (以後の同期は --delete なので，取り戻さずに
+        # 始めると Drive の保存済み epoch を消してしまう)
+        for rel in (model_rel(), log_rel()):
+            if (DRIVE / rel).exists() and not fetch(rel):
+                return fail(f"fetch failed: {rel}")
+        drive_summary = job_drive_dir() / summary_path().name
+        if drive_summary.is_file():
+            shutil.copyfile(
+                drive_summary, earlier_summary_path()
+            )
+
     for rel in (model_rel(), log_rel()):
         (WORK / rel).mkdir(parents=True, exist_ok=True)
-    cmd = learn_cmd()
+    cmd = learn_cmd(resume=resume)
     log("$ " + shlex.join(cmd))
     set_status(phase="learn", learn_started=now())
     t0 = time.monotonic()
@@ -778,11 +838,18 @@ def check() -> int:
         BACKBONE_REL,
     )
     n_prev, _ = tree_size(DRIVE / model_rel())
+    resumable = (DRIVE / state_rel()).is_file()
     item(
-        n_prev == 0,
-        "model dir is empty",
+        n_prev == 0 or resumable,
+        "model dir is new or resumable",
         f"{model_rel()}: {n_prev} files"
-        + (" — TAG を新しくする" if n_prev else ""),
+        + (
+            ""
+            if n_prev == 0
+            else f" — {TRAINING_STATE_NAME} から再開する"
+            if resumable
+            else f" — {TRAINING_STATE_NAME} が無い．TAG を新しくする"
+        ),
     )
 
     try:
@@ -798,7 +865,8 @@ def check() -> int:
     )
     missing = [
         opt
-        for opt in LEARN_ARGS + ("--resume-backbone-from",)
+        for opt in LEARN_ARGS
+        + ("--resume-backbone-from", "--resume-training-from")
         if opt.startswith("--") and opt not in help_out.stdout
     ]
     item(

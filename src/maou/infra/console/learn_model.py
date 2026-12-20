@@ -321,6 +321,18 @@ def _build_adaptive_batch_config(
     required=False,
 )
 @click.option(
+    "--resume-training-from",
+    type=click.Path(
+        exists=True, dir_okay=False, path_type=Path
+    ),
+    help="Stage 3 training state file (training_state.pt in "
+    "--model-dir, overwritten at the end of every epoch). Resumes "
+    "from the next epoch with the saved model, optimizer, LR "
+    "scheduler and early-stopping state. Requires --stage 3 and "
+    "the same training settings.",
+    required=False,
+)
+@click.option(
     "--save-split-params",
     is_flag=True,
     default=False,
@@ -657,6 +669,7 @@ def learn_model(
     optimizer_beta2: float,
     optimizer_eps: float,
     resume_backbone_from: Path | None,
+    resume_training_from: Path | None,
     save_split_params: bool,
     freeze_backbone: bool,
     trainable_layers: int | None,
@@ -985,5 +998,6 @@ def learn_model(
                 smoothing=adaptive_batch_smoothing,
                 measurement_interval=adaptive_batch_measurement_interval,
             ),
+            resume_training_from=resume_training_from,
         )
     )

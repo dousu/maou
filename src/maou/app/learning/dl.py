@@ -1,5 +1,6 @@
 import abc
 import fnmatch
+import json
 import logging
 from collections.abc import MutableMapping
 from dataclasses import dataclass
@@ -56,6 +57,16 @@ from maou.app.learning.streaming_dataset import (
     StreamingKifDataset,
 )
 from maou.app.learning.training_loop import TrainingLoop
+from maou.app.learning.training_state import (
+    TRAINING_STATE_FILENAME,
+    EarlyStoppingState,
+    TrainingState,
+    capture_rng_state,
+    fingerprint_mismatches,
+    load_training_state,
+    restore_rng_state,
+    save_training_state,
+)
 from maou.domain.cloud_storage import CloudStorage
 
 try:
@@ -205,6 +216,7 @@ class Learning:
         )
         gradient_accumulation_steps: int = 1
         adaptive_batch_config: AdaptiveBatchConfig | None = None
+        resume_training_from: Path | None = None
 
     def __init__(
         self,
@@ -218,6 +230,8 @@ class Learning:
         self._trainable_layers_cell: (
             tuple[int | None] | None
         ) = None
+        # --resume-training-from で読んだ学習状態 (__train が引き継ぐ)
+        self._resume_state: TrainingState | None = None
 
     def learn(
         self,
@@ -334,6 +348,15 @@ class Learning:
         else:
             self.optimizer = model_components.optimizer
             self.lr_scheduler = model_components.lr_scheduler
+
+        # epoch 境界の学習状態から再開する (compile の前に重みを戻す)
+        self._resume_state = None
+        if config.resume_training_from is not None:
+            self._resume_state = self._load_resume_state(
+                config.resume_training_from,
+                config,
+                trainable_layers,
+            )
 
         # Generate model tag (includes -tlN suffix when freezing)
         self.model_tag = ModelIO.generate_model_tag(
@@ -603,8 +626,12 @@ class Learning:
         return float(logging_callback.last_loss)
 
     def __train(self) -> None:
+        resume = self._resume_state
+        # 再開時は run id を引き継ぎ，モデル名と TensorBoard の出力先を揃える
         timestamp = (
-            datetime.now()
+            resume.run_id
+            if resume is not None
+            else datetime.now()
             .astimezone()
             .strftime("%Y%m%d_%H%M%S")
         )
@@ -637,6 +664,15 @@ class Learning:
 
         # start epoch設定
         epoch_number = self.start_epoch
+        if resume is not None:
+            best_vloss = resume.early_stopping.best_vloss
+            best_monitored = (
+                resume.early_stopping.best_monitored
+            )
+            epochs_without_improvement = (
+                resume.early_stopping.epochs_without_improvement
+            )
+            epoch_number = resume.next_epoch
 
         # Adaptive batch: controller/estimator はエポック間で
         # EMA 状態と current_steps を維持するためここで生成する
@@ -685,6 +721,29 @@ class Learning:
             self.logger.info(
                 f"LR scheduler advanced: current learning rate = {current_lr}"
             )
+
+        if resume is not None:
+            # エポック境界の乱数状態に戻す (DataLoader の iterator を
+            # 作る前に戻さないと map-style の並びが変わる)
+            restore_rng_state(resume.rng)
+            self._resume_state = None
+            if (
+                should_stop_early(
+                    epochs_without_improvement, patience
+                )
+                or epoch_number >= EPOCHS
+            ):
+                self.logger.info(
+                    "Training already finished in the resumed state "
+                    "(next_epoch=%d of %d, "
+                    "epochs_without_improvement=%d, patience=%d); "
+                    "nothing to do",
+                    epoch_number,
+                    EPOCHS,
+                    epochs_without_improvement,
+                    patience,
+                )
+                EPOCHS = epoch_number
 
         for _ in range(epoch_number, EPOCHS):
             self.logger.info(f"EPOCH {epoch_number + 1}:")
@@ -815,6 +874,17 @@ class Learning:
 
             epoch_number += 1
 
+            # epoch 境界の学習状態を上書き保存する (落ちたらここから再開)
+            self._save_training_state(
+                next_epoch=epoch_number,
+                run_id=timestamp,
+                early_stopping=EarlyStoppingState(
+                    best_vloss=best_vloss,
+                    best_monitored=best_monitored,
+                    epochs_without_improvement=epochs_without_improvement,
+                ),
+            )
+
             if should_stop_early(
                 epochs_without_improvement, patience
             ):
@@ -838,6 +908,167 @@ class Learning:
             )
 
         writer.close()
+
+    def _training_fingerprint(
+        self,
+        config: LearningOption,
+        trainable_layers: int | None,
+    ) -> dict[str, Any]:
+        """再開してよいかを判定する学習設定．
+
+        optimizer / LR スケジューラ / early stopping の経過を変える設定と，
+        LR スケジュールの総ステップ数を決める 1 epoch のバッチ数を含める．
+        入出力パスや DataLoader の worker 数，compile の有無は含めない．
+
+        Args:
+            config: 学習設定．
+            trainable_layers: 解決済みの学習可能層数．
+
+        Returns:
+            ``torch.load(weights_only=True)`` で読める値だけの dict．
+        """
+        fingerprint: dict[str, Any] = {
+            "model_architecture": config.model_architecture,
+            "architecture_config": json.loads(
+                json.dumps(
+                    self.architecture_config or {},
+                    sort_keys=True,
+                    default=str,
+                )
+            ),
+            "epoch": config.epoch,
+            "batch_size": config.batch_size,
+            "steps_per_epoch": len(self.training_loader),
+            "learning_ratio": config.learning_ratio,
+            "momentum": config.momentum,
+            "optimizer_name": config.optimizer_name,
+            "optimizer_beta1": config.optimizer_beta1,
+            "optimizer_beta2": config.optimizer_beta2,
+            "optimizer_eps": config.optimizer_eps,
+            "lr_scheduler_name": config.lr_scheduler_name,
+            "policy_loss_ratio": config.policy_loss_ratio,
+            "value_loss_ratio": config.value_loss_ratio,
+            "policy_target_mode": str(
+                config.policy_target_mode
+            ),
+            "gradient_accumulation_steps": (
+                config.gradient_accumulation_steps
+            ),
+            "early_stopping_patience": (
+                config.early_stopping_patience
+            ),
+            "early_stopping_metric": config.early_stopping_metric,
+            "trainable_layers": trainable_layers,
+        }
+        return fingerprint
+
+    def _load_resume_state(
+        self,
+        path: Path,
+        config: LearningOption,
+        trainable_layers: int | None,
+    ) -> TrainingState:
+        """学習状態を読み，モデル / optimizer / LR スケジューラへ戻す．
+
+        Args:
+            path: ``--resume-training-from`` の学習状態ファイル．
+            config: 学習設定．
+            trainable_layers: 解決済みの学習可能層数．
+
+        Returns:
+            __train が引き継ぐ学習状態．
+
+        Raises:
+            ValueError: 再開できない設定 (adaptive batch / start_epoch の
+                併用，学習設定の食い違い) のとき．
+        """
+        if config.adaptive_batch_config is not None:
+            raise ValueError(
+                "--resume-training-from cannot be combined with "
+                "adaptive batch (its state is not saved)"
+            )
+        if config.start_epoch > 0:
+            raise ValueError(
+                "--resume-training-from cannot be combined with "
+                "start_epoch (the epoch comes from the state file)"
+            )
+        state = load_training_state(path)
+        mismatches = fingerprint_mismatches(
+            state.fingerprint,
+            self._training_fingerprint(
+                config, trainable_layers
+            ),
+        )
+        if mismatches:
+            raise ValueError(
+                f"Training settings differ from {path}; "
+                "resume with the same settings: "
+                + "; ".join(mismatches)
+            )
+        self.model.load_state_dict(state.model)
+        self.optimizer.load_state_dict(state.optimizer)
+        if state.lr_scheduler is not None:
+            if self.lr_scheduler is None:
+                raise ValueError(
+                    f"{path} has an LR scheduler state but "
+                    "no scheduler is configured"
+                )
+            self.lr_scheduler.load_state_dict(
+                state.lr_scheduler
+            )
+        self.logger.info(
+            "Resuming training from %s: next epoch %d, run id %s, "
+            "best_monitored=%s, epochs_without_improvement=%d, "
+            "LR=%.6g",
+            path,
+            state.next_epoch + 1,
+            state.run_id,
+            state.early_stopping.best_monitored,
+            state.early_stopping.epochs_without_improvement,
+            self.optimizer.param_groups[0]["lr"],
+        )
+        return state
+
+    def _save_training_state(
+        self,
+        *,
+        next_epoch: int,
+        run_id: str,
+        early_stopping: EarlyStoppingState,
+    ) -> None:
+        """epoch 境界の学習状態を ``model_dir`` へ上書き保存する．
+
+        Args:
+            next_epoch: 次に走る epoch 番号 (0 始まり)．
+            run_id: run の時刻 (モデル名と TensorBoard の出力先)．
+            early_stopping: early stopping の状態．
+        """
+        path = self.model_dir / TRAINING_STATE_FILENAME
+        save_training_state(
+            TrainingState(
+                next_epoch=next_epoch,
+                run_id=run_id,
+                early_stopping=early_stopping,
+                fingerprint=self._training_fingerprint(
+                    self.config,
+                    self._resolve_trainable_layers(),
+                ),
+                model=self.model.state_dict(),
+                optimizer=self.optimizer.state_dict(),
+                lr_scheduler=(
+                    self.lr_scheduler.state_dict()
+                    if self.lr_scheduler is not None
+                    else None
+                ),
+                rng=capture_rng_state(),
+            ),
+            path,
+        )
+        self.logger.info(
+            "Saved training state to %s (next epoch %d)",
+            path,
+            next_epoch + 1,
+        )
 
     def _log_parameter_histograms(
         self, writer: SummaryWriter, epoch_number: int
