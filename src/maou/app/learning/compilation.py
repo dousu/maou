@@ -41,6 +41,29 @@ _FALLBACK_EXCEPTIONS: Final[tuple[type[Exception], ...]] = (
 )
 
 
+def _use_consistent_dropout_masks() -> None:
+    """inductor の 4x 乱数経路を無効にし，dropout のマスクを一貫させる．
+
+    torch 2.13 以降の inductor は，カーネルの形によって 2 通りの乱数生成
+    (``rand4x`` / ``tl.rand``) を使い分ける．gradient checkpointing の
+    forward と再計算でカーネルの形が変わると，同じ seed でも別の dropout
+    マスクになる．loss は正しいまま勾配だけがずれ，エラーも警告も出ない
+    (pytorch/pytorch#198333)．
+
+    ``align_random_eager`` を有効にすると 4x 経路が使われなくなる．
+    設定はプロセス全体に効き，最初のコンパイルより前に行う必要がある．
+    この設定が無い版 (4x 経路も無い) や CPU 専用 build では何もしない．
+    """
+    try:
+        from torch._inductor import config
+    except (
+        Exception
+    ):  # pragma: no cover - CPU builds may omit inductor
+        return
+    if hasattr(config, "align_random_eager"):
+        config.align_random_eager = True
+
+
 def compile_module(
     module: torch.nn.Module, *, dynamic: bool | None = None
 ) -> torch.nn.Module:
@@ -55,6 +78,8 @@ def compile_module(
     dynamic_flag = (
         _DYNAMIC_COMPILATION if dynamic is None else dynamic
     )
+
+    _use_consistent_dropout_masks()
 
     try:
         compiled = torch.compile(module, dynamic=dynamic_flag)
