@@ -378,6 +378,9 @@ class Learning:
                 9,
             ),
             dtypes=[torch.int32],
+            # 省略すると，モデルが CPU にあっても CUDA が見える環境では
+            # torchinfo がモデルを CUDA へ移してしまう
+            device=self.device,
         )
 
         # Compile after freeze + optimizer setup

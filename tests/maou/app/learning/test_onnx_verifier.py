@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 import torch
 
+from maou.app.learning.model_io import _dedupe_identical_nodes
 from maou.app.learning.network import Network
 from maou.app.learning.onnx_verifier import ONNXExportVerifier
 from maou.app.learning.setup import ModelFactory
@@ -267,6 +268,9 @@ def test_verify_onnx_functional_equivalence_fp16(
         keep_io_types=True,
         op_block_list=["Gemm", "GlobalAveragePool", "Flatten"],
     )
+    # 変換器が同一の Cast ノードを重ねて出す版があり，そのままでは
+    # onnxruntime が読み込めない．本番の書き出しと同じ後処理を通す
+    _dedupe_identical_nodes(onnx_model_fp16)
     onnx.save(onnx_model_fp16, str(onnx_fp16_path))
 
     report = (
