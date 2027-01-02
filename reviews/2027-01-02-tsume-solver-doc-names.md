@@ -1,6 +1,6 @@
 ---
-status: pending          # pending | approved | applied | rejected
-applied_in:              # commit SHA, filled when status becomes applied
+status: applied
+applied_in: df2b8a64
 date: 2027-01-02
 target: [CLAUDE.md, docs/rust-backend.md, docs/design/tsume-solver/index.md, docs/design/tsume-solver/search-architecture.md, docs/design/tsume-solver/threshold-control.md, docs/design/tsume-solver/proof-disproof-numbers.md, docs/design/tsume-solver/initial-heuristics.md, docs/design/tsume-solver/transposition-table.md, docs/design/tsume-solver/loop-ghi.md, docs/design/tsume-solver/move-ordering-and-pv.md, docs/design/tsume-solver/aigoma-optimization.md]
 risk: low
