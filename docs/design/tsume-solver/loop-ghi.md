@@ -19,29 +19,28 @@ GHI (Graph History Interaction): 千日手のような繰り返し判定は**経
 - 循環を含む結果は `SearchResult::make_repetition(.., repetition_start)` で表現し，
   `repetition_start < depth` のとき (= 自分より浅い循環) のみ親へ伝播する (GHI soundness)．
 - 千日手由来の結果は局面キーの通常エントリとして確定させず，循環の起点情報を保つ．
-- 循環子の検出 (`does_have_old_child`) は TCA の inc_flag も駆動する
+- 今より浅いところで書かれた記録を使った子 (`has_stale_child`) は TCA の閾値の拡張を起こす
   ([threshold-control.md §3.2](threshold-control.md))．
 
 **千日手テーブル (`RepetitionTable`, `tt/mod.rs`)**: 千日手由来の経路依存結果は，局面キー
 (board_key) の通常 TT でなく **経路ハッシュ (`path_key`) をキーとする専用テーブル**へ記録する
-(経路非依存な proven/disproven Final へは昇格させない — §7.5)．このテーブルは **固定サイズの
-open-addressing + generation ベース GC** で管理する ([transposition-table.md §6.7](transposition-table.md))．
-GC でエントリが退去しても健全性は保たれる: rep 表を引けなかった場合 `look_up` は
-`make_unknown` にフォールスルーして**再探索**するだけで (千日手の正しさは上記 `path_depths` の
+(経路非依存な proven/disproven Final へは昇格させない — §7.5)．このテーブルは **大きさの決まった表
+(2 面交代)** で管理する ([transposition-table.md §6.7](transposition-table.md))．
+記録が失われても健全性は保たれる: rep 表を引けなかった場合 `look_up` は
+局面の記録だけで答え，**再探索**するだけで (千日手の正しさは上記 `path_depths` の
 on-path 検出が独立に担保する)，誤った不詰は生じない．超長手数詰将棋 (ミクロコスモス級 1525 手)
-では経路数が膨大なため，この GC が無ければテーブルが青天井に膨張して OOM する．
+では経路数が膨大なため，大きさを決めておかなければテーブルが青天井に膨張して OOM する．
 
 ### 7.2 経路依存反証の scope 化 (horizon disproof)
 
-深さ上限 (horizon) 到達による仮反証 (`look_up_pn_dn` で `remaining == 0` → `(INF, 0)`) が
-伝播して集約反証 (curr.dn==0) を生んだ場合，それを**絶対的な確定反証として TT に書くと
-soundness バグ**になる (より深く探索すれば詰む局面を「不詰」と固定してしまう)．
+手数の予算が尽きて打ち切った不詰を，手数によらない不詰として TT に書くと，より長く読めば
+詰む局面を「不詰」と固定してしまう．
 
-- 集約反証は **remaining scope 付き**で格納する (常時有効)．`e.remaining() >= remaining`
-  を満たす lookup でのみ反証として有効になり，より深い ply (= remaining 大) の transposition
-  では再探索される．これで horizon 反証による false NoMate を健全に根治する．
-- scope を付けず horizon 反証を確定化すると TT を汚染する (soundness バグ) ため，
-  その動作モードは存在しない．
+- 不詰は「**何手以内では詰まないか**」(`disproven_len`) を付けて記録する．引くときは，
+  求める手数が `disproven_len` 以下のときだけ不詰として使う．それより長い手数を求められたら
+  読み直す．
+- 深さの上限 (`UNLIMITED_PLIES`) に達したときは，root へ戻る千日手とみなして打ち切り，局面の
+  不詰としては記録しない．
 
 旧版の depth-limited disproof 格納閾値や refutable disproof エントリは，この scope 化に統合・
 代替された (記録は git 履歴)．
@@ -51,7 +50,7 @@ soundness バグ**になる (より深く探索すれば詰む局面を「不詰
 **実装:** `dom_path` (`path_stack.rs`)．常時有効．
 
 子展開時に `(child_pos_key, child_hand)` が現在の探索パス上の先祖に**持ち駒支配されている**
-場合 (同一 `board_key` で `hand_gte_forward_chain(ancestor_hand, child_hand)` 成立) を，
+場合 (同一 `board_key` で `hand_gte(ancestor_hand, child_hand)` 成立) を，
 循環と同様の**経路依存不詰**として枝刈りする．
 
 - **健全性の根拠:** 攻め方が同じ盤面を「より少ない (または等価以下の) 持ち駒」で再訪している
@@ -63,14 +62,12 @@ soundness バグ**になる (より深く探索すれば詰む局面を「不詰
 
 ### 7.4 len-aware による不詰深さの扱い
 
-旧版は深さ制限由来の不詰 (NM) の深さを `nm_remaining` で個別伝播していたが，統一 mid は
-TT エントリの `proven_len` / `disproven_len` (len-aware, [TT §6.3](transposition-table.md)) と
-§7.2 の scope 化で扱う．`REMAINING_INFINITE` (深さ非依存の確定結果) と scope 付き (深さ依存の
-仮結果) を区別し，深い反復で自動的に再評価する．
+旧版は深さ制限由来の不詰の深さを `nm_remaining` で個別に伝えていた．今は TT
+エントリの `proven_len` / `disproven_len` ([TT §6.3](transposition-table.md)) が同じ役割を持つ．
 
 ### 7.5 verify 内 GHI (経路依存 None の memo 禁止) と STRICT verify の権威化
 
-**前提 (探索側の不変条件)**: 千日手由来の結論は `set_repetition` が rep flag + path_key 別
+**前提 (探索側の不変条件)**: 千日手由来の結論は `TranspositionTable::store` が rep flag + path_key 別
 テーブルへ隔離し，proven/disproven Final に昇格しない (§7.1)．この設計により「**TT の Final
 = 経路非依存な真の結論**」が不変条件として成立し，TT lookup の proven 無条件返却は健全である
 (KH と同構造)．過去に「proven エントリの cross-branch 再利用が偽証明を生む」と疑われた事例も，

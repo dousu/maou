@@ -12,13 +12,16 @@ df-pn の効率は「どの部分木にどれだけの探索予算 (閾値) を�
 切り替わり，seesaw effect (スラッシング) が起きる．1+ε トリックは切替の余裕を増やして
 1 訪問あたりの探索を深くする．
 
-**実装:** `front_pn_dn_thresholds` (`search/expansion.rs`)．φ/δ 統一で次を計算する:
+**実装:** `ExpandedNode::front_thresholds` (`search/expansion.rs`)．φ/δ 統一で次を計算する:
 
 ```
 (thφ, thδ) = (thpn, thdn) if OR else (thdn, thpn)
 
-child_thφ   = min(thφ, second_φ + second_φ/8 + 1)   // 1+ε 子 φ 閾値 (ε=1/8)
-child_thδ   = new_thdelta_for_best_move(thδ)          // 残り δ 予算を best child に配分
+child_thφ = min(thφ, second_φ + second_φ/8 + 1)   // 1+ε 子 φ 閾値 (ε=1/8)
+
+others    = rest_sum + deferred_delta              // 先頭以外の δ の和 + 待たせている手の分
+if 先頭の子が sum_mask 対象: others += rest_max    // 最大値の側の分も必ず上乗せされる
+child_thδ = max(0, thδ - others)
 ```
 
 子 φ 予算はノード内の 1+ε (ε=1/8, ×1.125) を採用する．標準式 `second_φ + 1` より
@@ -28,17 +31,9 @@ wall −13%，29te −25%; 最短手数・canonical PV・全 tests 不変)．**�
 [loop-ghi §7.5](loop-ghi.md))．なお ε をさらに緩める (`second+second/8+4` 等) と
 nodes は減るが verify/do_move 増で wall が悪化する (過緩和)．
 
-`new_thdelta_for_best_move` は親の δ 予算から兄弟の δ 寄与を差し引いて best child に与える:
-
-```
-delta_except_best = sum_delta_except_best                      // 兄弟の δ 総和 (sum_mask 内)
-if 未展開手が多い: delta_except_best += ((moves - idx) / 8).max(1)   // 未展開ペナルティ
-if best が sum_mask 対象: delta_except_best += max_delta_except_best  // max 集約分を戻す
-child_thδ = max(0, thδ - delta_except_best)
-```
-
-- `sum_delta_except_best` / `max_delta_except_best` は §[4.1](proof-disproof-numbers.md) の δ 集約
-  (sum_mask による sum / max の使い分け) を反映する．
+- `deferred_delta` は，待たせている手 8 手につき 1 (1 手でもあれば最低 1)．
+- `rest_sum` / `rest_max` は §[4.1](proof-disproof-numbers.md) の δ 集約を，先頭の子を除いて
+  とったもの．
 - 乗算的な 1+ε は **ノード内 (ε=1/8, 上式)** と **root の閾値成長 (§3.4, 各反復 1.7×)** の
   2 箇所で働く．root 側が深い探索への指数的余裕を，ノード内側が子切替 (seesaw) の抑制を担う．
 
@@ -51,31 +46,30 @@ Kishimoto, "Dealing with Infinite Loops, Underestimation, and Overestimation" (A
 `(INF, 0)` 等を返すと兄弟の値が過小評価され，本来必要な探索が早期に打ち切られる．TCA は
 ループ子が存在する間，閾値を拡張して兄弟の深い探索を促し，完全性を回復する．
 
-**実装:** `search_impl` + `extend_search_threshold` (`search_result.rs`)．`inc_flag` による
-TCA の実装形式は KomoringHeights で実装されている方式に基づく．`inc_flag` で制御する:
+**実装:** `search_node` / `read_front_child` (`search/mod.rs`) と `SearchResult::widen_to_enter`
+(`search_result.rs`)．`widening` は，閾値を広げて読んでいる段数を表す:
 
 ```
-// search_impl 入口:
-if expansion.does_have_old_child():        // 子が path 上の先祖を参照 (ループ/転置)
-    inc_flag += 1
-// 入口と各反復:
-if inc_flag > 0:
-    extend_search_threshold(curr, &mut thpn, &mut thdn)
-        // thpn = max(thpn, curr.pn + 1);  thdn = max(thdn, curr.dn + 1)  (INF は除外)
+// search_node の入口
+widening_on_entry = widening
+if has_stale_child: widening += 1     // 今より浅いところで書かれた記録を使った子がある
 
-// step_best_child: first-visit 子を展開したら対称に減算
-if is_first_visit && inc_flag > 0:
-    inc_flag -= 1     // terminal/budget で push されない子でも DEC して会計を対称に保つ
+// 各反復
+if widening > 0: (thpn, thdn) を (pn + 1, dn + 1) 以上へ広げる   // 積み上がらない
+read_front_child(...)                 // 初めての局面に着いたら widening -= 1
+if widening_on_entry > 0 && widening == 0: 戻る
+
+// 出口
+widening = min(widening_on_entry, widening)
 ```
 
-- **inc_flag DEC の対称性が要点**: first-visit の子を展開するたびに inc_flag を 1 減らす．
-  terminal/budget で expansion が push されない子でも DEC を欠かすと，inc_flag が過剰に積もり
-  閾値を過剰拡張し，OR ノードで次手を過剰展開してしまう (探索量が膨らむ)．
-- ループ子検出 (`does_have_old_child`) は TT 経由で子が現探索パス上の局面を指すかで判定する
-  ([loop-ghi.md §7](loop-ghi.md))．
+- `widening` を減らすのは，子が初めての局面だったとき．終局や budget 切れで積まれなかった子でも
+  減らす．減らし忘れると閾値を広げすぎ，探索量が膨らむ．
+- 古い値を使った子かどうか (`has_stale_child`) は，置換表の記録が今より浅いところで書かれた
+  ものかで決まる (`Bounds::stale`)．
 
 **出典との差異:** 論文の乗算的拡張 (2×) は再帰で指数膨張する問題があるため，本実装は
-「現在値 +1 まで閾値を引き上げる」加算的拡張を inc_flag のスコープ内でのみ適用する．
+「現在値 +1 まで閾値を引き上げる」加算的拡張を `widening` が残っている間だけ適用する．
 
 ### 3.3 PN_UNIT スケーリング
 
@@ -93,7 +87,7 @@ pn/dn は `PnDn = u64` で保持し，加算は INF へ向けて飽和 clamp す
 
 ### 3.4 閾値成長 (反復深化)
 
-root では `search_impl_root` を未解決の間繰り返し，毎反復で閾値を `th = max(th, ⌊val × 1.7⌋ + 1)`
+root では `search_node` を未解決の間繰り返し，毎反復で閾値を `th = max(th, ⌊val × 1.7⌋ + 1)`
 に拡大する ([search-architecture.md §2.3](search-architecture.md))．これが探索範囲を段階的に
 広げる反復深化であり，1+ε の乗算的拡大を root レベルで実現する．停滞 (val が増えない) は
 理論上起きず，打ち切りは budget / timeout が担う．

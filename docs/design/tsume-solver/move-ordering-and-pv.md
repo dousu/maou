@@ -7,14 +7,14 @@
 
 ### 9.1 探索結果の比較順序
 
-**実装:** `compare_results` (`search_result.rs`)．子は次の辞書式順序でソートされる (best = 先頭):
+**実装:** `SearchResult::preference` (`search_result.rs`)．子は次の辞書式順序でソートされる (best = 先頭):
 
 1. **φ 昇順** — 手番側の目標に近い子を優先．
 2. **δ 昇順** — 同点なら相手の負けに近い子を優先．
-3. **len** — proven (pn=0) の同点時: OR は**短い詰み**，AND は**長い詰み (最長抵抗)** を優先．
-4. **repetition_start** — 千日手起点 ([loop-ghi §7.1](loop-ghi.md))．
-5. **amount** — 探索量．
-6. **move eval tie-break** — 上記が全て同点の最終 tie は手の評価で破る (`LocalExpansion` 側)．
+3. **結論が出た子どうし** — 詰みは手数，不詰は千日手で戻る先の深さ (ふつうの不詰は最も深い扱い;
+   [loop-ghi §7.1](loop-ghi.md)) で測り，OR は小さい方，AND は大きい方を優先．
+4. **amount** — 探索量．
+5. **move eval tie-break** — 上記が全て同点の最終 tie は手の評価で破る (`ExpandedNode` 側)．
 
 ### 9.2 手の静的評価 (`move_brief_eval`)
 
@@ -86,7 +86,7 @@ df-pn は探索木を明示的に保持しないため，詰み証明後に **TT
 `find_shortest` (既定 true) は **mate-length パラメータ化探索 (len-aware df-pn)** で最短手数の
 詰みを返す (KH `SearchMainLoop` 相当の余詰探索):
 
-1. `run_search_at_len(len=DEPTH_MAX)` で詰みを 1 つ見つけ手数 `d` を得る．
+1. `run_search_at_len(len=MateLen::UNLIMITED)` で詰みを 1 つ見つけ手数 `d` を得る．
 2. `len = d-2` で再探索する．より短い詰みがあれば置換，無ければ `d` が最短と確定する
    (詰将棋の手数は奇数ゆえ 2 ずつ短縮)．dual-range len-aware TT (`proven_len`/`disproven_len`)
    により前回 len=d で proven のノードも len<d では再評価され，無関係なノードは warm TT のまま
@@ -97,15 +97,15 @@ df-pn は探索木を明示的に保持しないため，詰み証明後に **TT
 **len 予算の強制 (重要)**: len-bounded 探索は **len 予算を超える proof を返してはならない**．
 これを欠くと余詰の `len=d-2` 探索が予算超過の偽 proof (例: len=53 探索が mate_len=55) を返し収束
 しない．3 点で予算を強制する:
-- `MateLen::sub` は下限 0 で saturate する (`wrapping_sub` だと 0 未満で u32::MAX≒∞へ wrap し
+- `MateLen::shorter_by` は 0 の 1 つ下 (`BELOW_ZERO`) で止まる (`wrapping_sub` だと 0 未満で u32::MAX≒∞へ wrap し
   予算が消失する)．
 - look-ahead (`check_obvious_final_or_node`) は子の budget が mate-1 を許す場合のみ proven を seed．
 - `build_expansion` は非終端ノードを `len < 1手` で **budget-limited disproven** にする (予算切れ
-  cutoff)．DEPTH_MAX 探索では len が高位飽和し発火しないので first-mate 挙動は不変．
+  cutoff)．`MateLen::UNLIMITED` の探索では len が高位飽和し発火しないので first-mate 挙動は不変．
 
 len 予算は**無駄合い-free len credit** ([aigoma §8.4](aigoma-optimization.md)) で
 無駄合い抜き手数に一致させている (これを欠くと無駄合い込み raw ply の予算で短い詰みを偽
 disproof する)．29te 最短 29 手 / **39te 最短 39 手** / post-2c3d 31 手を user oracle と一致で
-confirm する (canonical anchor: 29te 396,516 / 39te 17,545,528 nodes; `tests.rs` が assert)．
+confirm する (canonical anchor: 29te 396,516 / 39te 17,352,230 nodes; `tests.rs` が assert)．
 `test_39te_divergence_probe` が分岐局面の残手数を再帰確認して局所化する診断方法論を提供する．
 `find_shortest=false` では最初に見つかった手順 (最短保証なし; ノード数削減) を返す．

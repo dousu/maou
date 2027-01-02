@@ -5,24 +5,26 @@
 取り進んで再び王手となりさらに合駒できる再帰構造を持つものがある．n マスのチェーンで各マス
 k 種の合駒が可能なら最悪 O(k^n) の分岐が生じる．
 
-### 8.1 中合い遅延展開 (DelayedMoveList)
+### 8.1 似た手の後回し (deferral)
 
-**出典:** KomoringHeights v0.5.0 (合駒の遅延展開)
+**出典:** KomoringHeights v0.5.0 (合駒の遅延展開) を参考にした
 
 合駒を即座に全展開すると，AND ノードの δ (= Σ 子 φ) が合駒の数だけ過大評価され，探索が
 合駒方向へ過剰に誘導される．**合駒を遅延させ，必要になるまで活性化しない**ことでこれを抑える．
 
-**実装:** `DelayedMoveList` (`movegen/delayed_move_list.rs`)．parity 版 (成/不成ペアの
+**実装:** `assign_chains` / `OpenChains` (`movegen/deferral.rs`)．parity 版 (成/不成ペアの
 chain 化) を含め常時有効．
 
 - **遅延対象**:
   - AND ノード (守備): 全ての駒打ち (合駒) を遅延可能とする．
-  - OR ノード (攻め): 成/不成ペアを遅延可能とする (parity DML)．
-- **chain (双方向リスト)**: `prev[i]` / `next[i]` で同マス・対称な手を連結する．
-  - 同一着手先 (同じ中合いマス) の手を chain 化する．
-  - 王手でない通常の合駒打ち同士を chain 化する (**中合い対称性**)．
-- **semantics** (`has_unresolved_prev`): 子 `i` を展開する際，`prev` chain に未解決の hand が
-  あれば `i` を skip し次反復へ繰り延べる．`update_best_child` で繰り延べた子を復活させる．
+  - 攻め方・玉方の移動: 成/不成ペア (歩・角・飛と，成らずに残る利きが 1 マスの段へ進む香) を
+    遅延可能とする (parity DML)．
+- **列**: 似た手に同じ列の番号を付ける (`assign_chains`)．
+  - 同じマスへの合駒どうし．
+  - 攻め方がただで取れて，逆王手にもならない合駒どうし (マスが違ってもよい; **中合い対称性**)．
+- **待たせ方** (`OpenChains::is_waiting`): 同じ列の前の手に結論が出ていなければ，その手を候補に
+  入れない．前の手に結論が出たら，`record_front` が列の続きを候補に入れる
+  (`admit_waiting_after`)．
 - **parity DML の健全性**: 成/不成ペアの chain 化は深い局面での depth-limit 偽反証による
   TT 汚染 (false NoMate) を抑える補助になる．その根治は反証の scope 化
   ([loop-ghi §7.2](loop-ghi.md)) が担い，DML は guidance の頑健性改善として併用する．
@@ -31,11 +33,11 @@ chain 化) を含め常時有効．
 flowchart TD
     A[AND ノード: 応手生成] --> B{手の分類}
     B -->|玉移動・駒移動| C[即展開]
-    B -->|合駒 drop = 中合い| D[DelayedMoveList へ chain 化]
+    B -->|合駒 drop = 中合い| D[列にまとめる]
     C --> E{非合駒で反証?}
     E -->|yes| F[AND 反証 — 合駒展開を回避]
-    E -->|no| G[chain head から 1 手ずつ活性化]
-    G --> H{prev 未解決?}
+    E -->|no| G[列の先頭から 1 手ずつ活性化]
+    G --> H{列に結論の出ていない手がある?}
     H -->|yes| I[skip し次反復へ繰延]
     H -->|no| J[展開・探索]
     I --> G
@@ -66,8 +68,8 @@ futile skip は常時有効である．この filter を欠くと無駄合いが
 
 ### 8.3 持ち駒越境・dominance との連携
 
-合駒探索で生じる「同一盤面・異なる持ち駒」の局面群は，TT の持ち駒優越と forward-chain 代替
-([transposition-table.md §6.1-6.2](transposition-table.md)) で広く再利用される．また持ち駒の
+合駒探索で生じる「同一盤面・異なる持ち駒」の局面群は，TT の持ち駒優越
+([transposition-table.md §6.1](transposition-table.md)) で広く再利用される．また持ち駒の
 多様性が指数爆発する局面は visit-history dominance ([loop-ghi §7.3](loop-ghi.md)) で枝刈り
 される．これらが DML と併せて中合いチェーンの探索量を抑える．
 
@@ -91,15 +93,15 @@ reverse disproof sharing・refutable disproof は，二エンジン期に Dual T
   `compute_futile_and_chain_squares` の **chain マス** (取り返される透過中合いの代表マス) を返す
   (OR ノード / 非王手 / 非飛び駒王手では空)．
 - `child_len` (`search/mod.rs`): 子局面へ渡す len 予算を計算する．AND ノードで **chain マスへの
-  合駒 drop** 子は `len.add(1)` (通常は `len.sub(1)`)．直後の攻め方の取り返し (`len.sub(1)`) と
+  合駒 drop** 子は `len.longer_by(1)` (通常は `len.shorter_by(1)`)．直後の攻め方の取り返し (`len.shorter_by(1)`) と
   相殺し，**合駒+取り返しの 2 手 pair の len コストを 0** にする (= 無駄合いは len を消費しない)．
-  `step_best_child` と `build_expansion` の seed・look-ahead 双方で同一値を使う．
-- `current_result` (`search/expansion.rs`): AND-proven の mate_len 集計 (max-resistance) で，
-  chain drop 子は `r.len().sub(2)` (末尾 `+1` 後に `r.len()-1` = 取り返し後局面の手数)．
+  `front_len` (先頭の子へ渡す残り手数) と `build_expansion` の seed・look-ahead 双方で同一値を使う．
+- `ExpandedNode::result` (`search/expansion.rs`): AND-proven の mate_len 集計 (max-resistance) で，
+  chain drop 子は `r.len().shorter_by(2)` (末尾 `+1` 後に `r.len()-1` = 取り返し後局面の手数)．
   → AND ノードの詰み手数が無駄合いで膨らまず `find_shortest` が真の最短へ収束する．build 時の
-  chain マスは `LocalExpansion.chain_sqs` に保持する．
-- **`len < DEPTH_MAX` のときのみ発火**する (tight-len 再探索でのみ len を credit)．first-mate 探索
-  (`find_shortest=false`, len=DEPTH_MAX) では発火せず，canonical first-mate anchor
+  chain マスは `ExpandedNode.free_interpositions` に保持する．
+- **`len < MateLen::UNLIMITED` のときのみ発火**する (tight-len 再探索でのみ len を credit)．first-mate 探索
+  (`find_shortest=false`, len=`MateLen::UNLIMITED`) では発火せず，canonical first-mate anchor
   (29te 9,288 / 39te 4,272,957 node) は不変である．
 
 **探索側 (len 予算) と post-search 側 (post-pass) の役割分担**: 「無駄合い除外を探索側の

@@ -27,13 +27,7 @@ TT を**いつ・どれだけ確保するか** (サイズ決定，前払い，fi
 
 ### 6.2 forward-chain 持ち駒代替 (maou 独自)
 
-持ち駒優越の拡張として，前方利き系の駒種間で代替関係を認める (`hand_gte_forward_chain`):
-
-- 歩の不足 → 香で代替可能 / 香の不足 → 飛で代替可能 / 歩の不足 → 飛で代替可能 (カスケード)．
-- 桂・銀・金・角は独立 (利きの方向が異なるため代替不可)．
-
-チェーン合駒で攻め方が合駒を取った後の持ち駒構成が違っても，前方利き系では「弱い駒で詰めば
-強い駒でも詰む」ため代替を認め，証明/反証の再利用率を高める．
+前方利きの駒 (歩・香・飛) の代替を認める拡張は，現行コードには無い (記録は git 履歴)．
 
 ### 6.3 len-aware エントリ構造
 
@@ -54,16 +48,16 @@ TT を**いつ・どれだけ確保するか** (サイズ決定，前払い，fi
 最短手順保証 (OR=最短・AND=最長を選ぶ PV 復元) と len-aware cross-hand 集約の健全性に用いる．
 `SearchResult` も同じく len-aware である ([search §2.2](search-architecture.md))．
 
-### 6.4 cross-hand 親参照 (look_up_parent)
+### 6.4 cross-hand 親参照 (known_parent)
 
 子の集約に必要な親エントリを，**厳密一致 hand があればそれを，無ければ上位/下位 hand から
 境界を合成**して返す (KomoringHeights の親参照に基づく手法)．
 
-**実装:** `look_up_parent` / `apply_delta_hand` (`tt/mod.rs`)．
+**実装:** `known_parent` / `shift_hand` (`tt/mod.rs`)．
 
-- クラスタを走査し `hand_gte_forward_chain` で支配するエントリを探す．
-- 厳密一致が無い場合，`apply_delta_hand(parent_hand, entry_hand, child_hand)` で上位 (証明)・
-  下位 (反証) 境界を合成し，`(parent_board_key, parent_hand, pn_bound, dn_bound)` を返す．
+- クラスタを走査し `hand_gte` で支配するエントリを探す．
+- 厳密一致が無い場合，`shift_hand(parent_hand, 記録の hand, 引く hand)` で上位 (証明)・
+  下位 (反証) 境界を合成し，`KnownParent { key_hand, pn, dn }` を返す．
 - 証明駒・反証駒 (極小証明駒 / 極大反証駒) の計算と組み合わせ，持ち駒越境の集約を行う
   ([proof-numbers §4.3](proof-disproof-numbers.md))．証明駒・反証駒の活用は KomoringHeights で
   整理された手法に基づく．
@@ -73,34 +67,29 @@ TT を**いつ・どれだけ確保するか** (サイズ決定，前払い，fi
 TT が埋まると `look_up` がクラスタ走査で O(容量) に退化するため，低 amount エントリを間引く．
 サンプリング GC は KomoringHeights を参考にした方式である．
 
-**実装:** `collect_garbage` / `maybe_collect_garbage` (`tt/mod.rs`)．
+**実装:** `thin_out` / `maybe_collect_garbage` (`tt/mod.rs`)．
 
-- **発火条件**: hashfull ≥ 0.5．`emplace` から 4096 build ごとに `maybe_collect_garbage` を点検．
-- **方式**: 約 20,000 エントリを stride サンプリングして amount 分布を取り，下位 50% の amount を
+- **発火条件**: 半分以上埋まったとき (`is_crowded`)．`open_node` から 4096 ノードごとに `maybe_collect_garbage` を点検．
+- **方式**: 約 16,000 (1<<14) エントリを等間隔に集めて amount 分布を取り，中央値以下の amount を
   閾値に削除・compact する (`amount` = 探索量 = 有用度の代理)．
 - 探索中の局面 (path 上) は amount が高く保たれるため evict されにくい．
 - 証明済/反証済 (final) エントリは GC 対象外 (STRICT verify の PV 復元が辿る証明木を保護)．
 
-### 6.7 千日手テーブルの generation GC (長手数対応)
+### 6.7 千日手テーブルの 2 面交代 (長手数対応)
 
-**出典:** 経路ハッシュ用の固定サイズテーブルと generation GC は KomoringHeights で実装されて
-いる方式に基づく．
+**出典:** 局面の表と，経路を鍵にした千日手の表を分ける構成は KomoringHeights を参考にした．
 
 千日手 (循環) 由来の**経路依存**結果は，主 TT (局面キー) でなく **経路ハッシュ (`path_key`)
 をキーとする専用テーブル** `RepetitionTable` (`tt/mod.rs`) に記録する
-([loop-ghi.md §7.1](loop-ghi.md))．主 TT と同じく **固定サイズの循環配列 (open-addressing +
-線形走査, multiply-shift index)** で持ち，メモリを bound する:
+([loop-ghi.md §7.1](loop-ghi.md))．**大きさの決まった表**を半分ずつ「新しい方」と「古い方」に
+分けて使い，メモリを bound する:
 
-- 各エントリに **generation** (16 bit) を付す．挿入が `テーブルサイズ / 20` 回進むごとに
-  generation を 1 増やし，一定 generation ごとに `collect_garbage` で**直近数 generation を残して
-  古いエントリを消し compaction** する．これで千日手テーブルが問題サイズに比例して**青天井に
-  膨張するのを防ぐ** (旧実装は無制限 `FxHashMap` で，ミクロコスモス級 1525 手の探索で OOM した)．
-- **健全性**: GC でエントリが退去しても，`look_up` は rep 表を引けなければ `make_unknown` へ
-  フォールスルーして**再探索**するだけ (千日手の正しさは `path_depths` の on-path 検出が独立に
-  担保する; [loop-ghi §7.1](loop-ghi.md))．compaction が不完全で一部エントリが到達不能になっても
-  同様に再探索されるだけで，誤った不詰は生じない．
-- **サイズ**: 既定は主 TT と同数 (1 エントリ 24 byte)．`REPSIZE` env で調整可．通常の (短手数)
-  詰将棋では GC が発火せず挙動不変で，長手数探索でのみ効く．
+- 書き込みは必ず新しい方へ行う．新しい方が半分埋まったら，古い方を空にして役割を入れ替える．
+  どの記録も少なくとも 1 回の入れ替えを生き延び，件ごとの世代や詰め直しは要らない．
+  (初期の実装は無制限 `FxHashMap` で，ミクロコスモス級 1525 手の探索で OOM した)
+- **健全性**: 記録が失われても**再探索**が増えるだけで，誤った不詰は生じない (千日手の正しさは
+  `path_depths` の on-path 検出が独立に担保する; [loop-ghi §7.1](loop-ghi.md))．
+- **サイズ**: 既定は主 TT と同数 (1 エントリ 16 byte)．`REPSIZE` env で調整可．
 
 ### 6.8 旧アーキとの差異
 
