@@ -8,7 +8,7 @@ use crate::board::Board;
 use crate::moves::Move;
 use rustc_hash::FxHashMap;
 
-use crate::dfpn::mate_len::DEPTH_MAX_MATE_LEN;
+use crate::dfpn::mate_len::MateLen;
 use crate::dfpn::search_result::K_INFINITE_PN_DN;
 use crate::dfpn::solver::DfPnSolver;
 use crate::dfpn::tt::TranspositionTable;
@@ -30,7 +30,7 @@ impl DfPnSolver {
     /// 千日手拒否 (`path` 上の祖先と一致) による `None` は **その経路でのみ有効** な結果である．
     /// これを無条件に `memo` へ書くと，循環文脈で先に訪れたノードの None が経路非依存キャッシュ
     /// として残り，**本物の証明線の verify を偽 None (→偽 Unknown) に落とす** (order-dependent)．
-    /// 対策 (KH の rep-close gate と同型): `dep_out` に「結果が依存した最浅の path index」を伝播し，
+    /// 対策 (KomoringHeights の千日手の扱いを参考にした): `dep_out` に「結果が依存した最浅の path index」を伝播し，
     /// None は依存先が自ノードの subtree 内 (`dep >= 自 level`) のときだけ memo する．祖先依存
     /// (`dep < 自 level`) の None は memo せず，別文脈では再検証させる．budget 枯渇 None も同様に
     /// 汚染扱い．**Some は常に memo 可** (導出木に循環拒否が入り込めないため構成的に経路非依存;
@@ -124,15 +124,14 @@ impl DfPnSolver {
                     .map(|&m| {
                         let (_ch_full, ch_pos) = board.hashes_after(m);
                         let child_hand = board.hand_after(m, attacker);
-                        tt.build_query(0, ch_pos, child_hand, 0)
+                        tt.context(0, ch_pos, child_hand, 0)
                     })
                     .collect();
                 for q in &queries {
                     tt.prefetch(q);
                 }
                 for (i, &m) in moves.iter().enumerate() {
-                    let mut dhoc = false;
-                    let r = tt.look_up(&queries[i], DEPTH_MAX_MATE_LEN, &mut dhoc, || {
+                    let (r, _) = tt.look_up(&queries[i], MateLen::UNLIMITED, || {
                         (K_INFINITE_PN_DN, K_INFINITE_PN_DN)
                     });
                     if r.pn() == 0 {

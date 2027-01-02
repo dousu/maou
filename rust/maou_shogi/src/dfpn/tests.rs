@@ -928,9 +928,12 @@ fn test_39te_measure() {
                 // canonical 更新履歴: 17,545,528 → 17,593,615 (maou_shogi 5.7.1 の
                 // 二歩マスク修正 occupied_files で受け方の非合法 P*8i 系が消え，
                 // 探索順序が変化．mate-39/STRICT Some(39)/PV は不変)
+                // → 17,352,230 (maou_shogi 5.14.4 で置換表の間引きを書き直し，いつ・どの記録を
+                // 捨てるかが変わった．間引きの起きない TTSIZE=33554432 では書き直しの前後とも
+                // 15,707,432 で一致)
                 assert_eq!(
-                    nodes_searched, 17_593_615,
-                    "39te の探索ノード数が canonical (17,593,615) から乖離"
+                    nodes_searched, 17_352_230,
+                    "39te の探索ノード数が canonical (17,352,230) から乖離"
                 );
             }
         }

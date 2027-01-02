@@ -1,329 +1,133 @@
-//! 極小証明駒 (minimal proof hand) 計算．
+//! 詰み・不詰の結論が成り立つ持ち駒の境目 (証明駒・反証駒) を求める．
 //!
-//! # なぜ必要か
+//! 置換表は，詰みの記録を「攻め方の持ち駒がこれ以上なら詰む」，不詰の記録を「これ以下なら
+//! 詰まない」として，持ち駒の違う局面にも使い回す ([`super::tt`])．使い回せる範囲を広げるには，
+//! 詰みは必要な最小の持ち駒 (証明駒) で，不詰は耐えられる最大の持ち駒 (反証駒) で記録する．
 //!
-//! proven 局面を実際の攻め方持ち駒のまま TT に store すると，TT lookup の
-//! hand-dominance (`hand_gte_forward_chain`) 集約が弱く proof tree が膨れる．AND ノードで
-//! 全子の証明駒の**要素 max**を取り，離れ王手の合駒要件を補正することで**極小証明駒**を
-//! 構成する．本 module はその計算を `[u8; HAND_KINDS]` 表現で行う．
+//! 駒の総数は決まっているので，攻め方の持ち駒を減らした局面では玉方の持ち駒が増える．
+//! 逆も同じである．このため，子から集めただけでは足りず，持ち駒が変わることで
+//! 相手や自分に**新しい手**が生まれないかを見て補正する．
+//! - 証明駒: 玉方に新しい合駒が生まれるなら，攻め方がその駒を持っていることを条件に加える
+//!   ([`proof_hand`])．これを欠くと，合駒で逃れる局面まで詰みと読む偽の証明になる．
+//! - 反証駒: 攻め方に新しい駒打ちの王手が生まれるなら，その駒を条件から外す
+//!   ([`refutation_hand`])．これを欠くと，その王手で詰む局面まで不詰と読んでしまう．
 //!
-//! # soundness の要諦
+//! 証明駒・反証駒の考え方は長井歩の df-pn の研究による．離れた王手と駒打ちの王手での補正は
+//! KomoringHeights を参考にした．
 //!
-//! 「攻め方持ち駒が減る = (駒数保存により) 防御方持ち駒が増える」ため，離れ王手では空証明駒
-//! `[0; 7]` は unsound (防御が合駒駒を得て逃れうる)．`add_if_hand_gives_other_evasions` が
-//! 「攻め方がその駒種を独占している」事実を証明駒に記録することで根治する．接触王手 (玉と
-//! 王手駒の間が空) では合駒不能なので空証明駒で sound．
-//!
-//! # 駒種順序
-//!
-//! 本 module は終始 `PieceType::hand_index()` 順 (歩0 香1 桂2 銀3 金4 角5 飛6) を使う．
-//! `drop_move_index()` (角4 飛5 金6) とは異なるため**絶対に混ぜない**．
+//! 持ち駒の並びは [`PieceType::hand_index`] の順 (歩 香 桂 銀 金 角 飛)．駒打ちの符号化に使う
+//! `drop_move_index` とは金・角・飛の順が違うので混ぜないこと．
 
 use crate::attack;
 use crate::bitboard::Bitboard;
 use crate::board::Board;
-use crate::types::{Color, PieceType, Square, HAND_KINDS};
+use crate::moves::Move;
+use crate::types::{Color, PieceType, HAND_KINDS};
 
-/// drop 駒種 → hand index (歩0 香1 桂2 銀3 金4 角5 飛6)．
-#[inline]
-fn drop_hand_index(pt: PieceType) -> usize {
-    match pt {
-        PieceType::Pawn => 0,
-        PieceType::Lance => 1,
-        PieceType::Knight => 2,
-        PieceType::Silver => 3,
-        PieceType::Gold => 4,
-        PieceType::Bishop => 5,
-        PieceType::Rook => 6,
-        _ => 0,
+use super::search_result::Hand;
+
+/// 攻め方が `m` を指した後の持ち駒が `after` のとき，指す前の持ち駒を返す．
+///
+/// 打った駒は指す前には手元にあり，取った駒はまだ無かった．`board` は指す前の局面．
+pub(super) fn hand_before(board: &Board, m: Move, after: Hand) -> Hand {
+    let mut hand = after;
+    if let Some(kind) = m.drop_piece_type().and_then(PieceType::hand_index) {
+        hand[kind] = (hand[kind] + 1).min(PieceType::MAX_HAND_COUNT[kind]);
+        return hand;
     }
+    let taken = PieceType::from_u8(board.piece_at(m.to_sq()) & 0x0F)
+        .and_then(|pt| pt.captured_to_hand().hand_index());
+    if let Some(kind) = taken {
+        hand[kind] = hand[kind].saturating_sub(1);
+    }
+    hand
 }
 
-/// 捕獲駒 (raw piece type, 成駒含む) → hand index (成駒は base へ降格)．王/空は None．
-#[inline]
-fn captured_hand_index(raw_pt: u8) -> Option<usize> {
-    match raw_pt & 0x0F {
-        1 | 9 => Some(0),  // Pawn / ProPawn
-        2 | 10 => Some(1), // Lance / ProLance
-        3 | 11 => Some(2), // Knight / ProKnight
-        4 | 12 => Some(3), // Silver / ProSilver
-        7 => Some(4),      // Gold
-        5 | 13 => Some(5), // Bishop / Horse
-        6 | 14 => Some(6), // Rook / Dragon
-        _ => None,         // King / empty
+/// 玉方の逃れの手 `escape` から，この局面 (玉方の手番) の反証駒を返す．
+///
+/// `after` は逃れた後の局面の反証駒．`escape` が合駒なら，その駒が玉方に 1 枚は
+/// 残っていなければ打てないので，攻め方の枚数を「両者の合計 - 1」までに抑える．
+pub(super) fn refutation_hand_by_escape(board: &Board, escape: Move, after: Hand) -> Hand {
+    let mut hand = after;
+    if let Some(kind) = escape.drop_piece_type().and_then(PieceType::hand_index) {
+        let in_hands: u8 = board.hand.iter().map(|side| side[kind]).sum();
+        hand[kind] = hand[kind].min(in_hands.saturating_sub(1));
     }
+    hand
 }
 
-/// `move` 後の攻め方持駒が `after_hand` のとき，移動前の持駒を返す．
+/// どの応手でも詰む局面 (玉方の手番) の証明駒を，応手ごとの証明駒 `children` から求める．
 ///
-/// - 駒打ち: 打った駒を打つ前は持っていた → `after_hand` にその駒種を 1 枚加える (上限 clamp)．
-/// - 駒取り: 取った駒は取る前は持っていなかった → `after_hand` からその駒種を 1 枚引く (あれば)．
-/// - 非取り盤上移動: 持駒不変．
+/// すべての応手に対応できるだけの駒が要るので，駒種ごとに最も多いものを採る．応手が
+/// 1 つも無ければ (詰み上がり) 持ち駒は要らない．
 ///
-/// `board` は `move` を指す**前**の局面 (to-square に被捕獲駒がいる)．
-pub(super) fn before_hand(
-    board: &Board,
-    m: crate::moves::Move,
-    after_hand: [u8; HAND_KINDS],
-) -> [u8; HAND_KINDS] {
-    let mut h = after_hand;
-    if let Some(pt) = m.drop_piece_type() {
-        let hi = drop_hand_index(pt);
-        h[hi] = (h[hi] + 1).min(PieceType::MAX_HAND_COUNT[hi]);
-    } else {
-        let to_raw = board.piece_at(m.to_sq()) & 0x0F;
-        if to_raw != 0 {
-            if let Some(hi) = captured_hand_index(to_raw) {
-                if h[hi] > 0 {
-                    h[hi] -= 1;
-                }
-            }
+/// そのうえで，離れた飛び駒の王手なら，玉方が 1 枚も持っていない駒種は攻め方が独占して
+/// いることを条件に加える．攻め方の枚数が減れば，その分が玉方へ渡って合駒に使えてしまう．
+/// 玉に隣接した王手や両王手では合駒ができないので，条件は要らない．
+pub(super) fn proof_hand(board: &Board, children: impl Iterator<Item = Hand>) -> Hand {
+    let mut hand = children.fold([0; HAND_KINDS], |acc: Hand, child| {
+        std::array::from_fn(|kind| acc[kind].max(child[kind]))
+    });
+    let defender = board.turn;
+    let gaps = interposable_squares(board, defender);
+    if gaps.is_empty() {
+        return hand;
+    }
+    let held = &board.hand[defender.index()];
+    let monopolized = &board.hand[defender.opponent().index()];
+    for (kind, &pt) in PieceType::HAND_PIECES.iter().enumerate() {
+        let usable =
+            pt != PieceType::Pawn || (gaps & pawn_droppable(board, defender)).is_not_empty();
+        if held[kind] == 0 && usable {
+            hand[kind] = monopolized[kind];
         }
     }
-    h
+    hand
 }
 
-/// AND-node 逃れ (disproven) の駒打ち補正．
+/// どの王手でも詰まない局面 (攻め方の手番) の反証駒を，王手ごとの反証駒 `children` から求める．
 ///
-/// AND ノードが best_move (受け方の手) で詰みを逃れるとき，その手が駒打ちなら，攻め方の反証駒が
-/// その駒種を独占していると受け方が打てなくなる．攻め方の枚数を「総枚数-1」へ抑え受け方に 1 枚残す．
-/// `attacker` = 攻め方 (= board.turn.opponent())．
-pub(super) fn and_node_escape_disproof(
-    board: &Board,
-    best_move: crate::moves::Move,
-    after_hand: [u8; HAND_KINDS],
-    attacker: Color,
-) -> [u8; HAND_KINDS] {
-    let mut dh = after_hand;
-    if let Some(pt) = best_move.drop_piece_type() {
-        let hi = drop_hand_index(pt);
-        let total = board.hand[attacker.index()][hi] + board.hand[attacker.opponent().index()][hi];
-        if total <= dh[hi] {
-            // 攻め方が独占 (反証駒 >= 総枚数) → 総枚数-1 へ抑え受け方に 1 枚残す．
-            dh[hi] = total.saturating_sub(1);
-        }
-    }
-    dh
-}
-
-/// 要素ごとの max (ProofHand 集約用)．
-#[inline]
-pub(super) fn hand_max(a: &[u8; HAND_KINDS], b: &[u8; HAND_KINDS]) -> [u8; HAND_KINDS] {
-    let mut r = *a;
-    for k in 0..HAND_KINDS {
-        r[k] = r[k].max(b[k]);
-    }
-    r
-}
-
-/// 要素ごとの min (DisproofHand 集約用)．
-#[inline]
-pub(super) fn hand_min(a: &[u8; HAND_KINDS], b: &[u8; HAND_KINDS]) -> [u8; HAND_KINDS] {
-    let mut r = *a;
-    for k in 0..HAND_KINDS {
-        r[k] = r[k].min(b[k]);
-    }
-    r
-}
-
-/// 手番側 (`us`) が合駒で歩を打てる合法マスの集合．
+/// どの王手をも耐えるのに許せる上限なので，駒種ごとに最も少ないものを採る．王手が
+/// 1 つも無ければ，いくら持っていてもよいところから始める．
 ///
-/// 駒打ち生成と同一規則: 空マス かつ 二歩でない筋 かつ 行き所のない段でない．
-#[inline]
-fn legal_pawn_drop_mask(board: &Board, us: Color) -> Bitboard {
-    let empty = !board.all_occupied();
-    let our_pawns = board.piece_bb[us.index()][PieceType::Pawn as usize];
-    let forbidden = match us {
-        Color::Black => Bitboard::rank_mask(0),
-        Color::White => Bitboard::rank_mask(8),
+/// そのうえで，今は持っていないが，持てば新しい王手を打てる駒種を 0 枚にする．その王手は
+/// まだ読んでいないので，持っていても詰まないとは言えない．
+pub(super) fn refutation_hand(board: &Board, children: impl Iterator<Item = Hand>) -> Hand {
+    let mut hand = children.fold(PieceType::MAX_HAND_COUNT, |acc: Hand, child| {
+        std::array::from_fn(|kind| acc[kind].min(child[kind]))
+    });
+    let attacker = board.turn;
+    let Some(king_sq) = board.king_square(attacker.opponent()) else {
+        return hand;
     };
-    empty & !our_pawns.occupied_files() & !forbidden
-}
-
-/// 証明駒の soundness keystone．
-///
-/// AND ノード (防御側手番) で詰みが確定したとき，子局面の証明駒を集約した `ph` に対し，
-/// **単一かつ離れ王手**なら「攻め方が独占する合駒駒」を証明駒へ記録する．
-///
-/// - `us` = `board.turn` = 防御側 (詰む側)．`them` = 攻め方．
-/// - 王手駒が 1 枚でない (両王手・無王手) → 何もしない．
-/// - 玉と王手駒の間が空 (接触王手) → 合駒不能 → 何もしない．
-/// - 離れ王手: 防御が持っていない各駒種 `pr` について `ph[pr] = 攻め方の pr 枚数`．
-///   (攻め方が pr を独占 ⇒ 防御は pr で合駒できない，という情報を証明駒に付与する．)
-///   歩は合駒マスが歩打ち可能 (二歩でない等) のときのみ適用する．
-pub(super) fn add_if_hand_gives_other_evasions(
-    board: &Board,
-    ph: [u8; HAND_KINDS],
-) -> [u8; HAND_KINDS] {
-    let us = board.turn;
-    let them = us.opponent();
-
-    let checkers = board.checkers_of(us);
-    if checkers.count() != 1 {
-        return ph;
-    }
-    let (king_sq, checker_sq) = match (board.king_square(us), checkers.lsb()) {
-        (Some(k), Some(c)) => (k, c),
-        _ => return ph,
-    };
-    let between = attack::between_bb(king_sq, checker_sq);
-    if between.is_empty() {
-        // 接触王手: 合駒できないので空証明駒のままで sound．
-        return ph;
-    }
-
-    let mut ph = ph;
-    let pawn_mask = legal_pawn_drop_mask(board, us);
-    for (hi, &pt) in PieceType::HAND_PIECES.iter().enumerate() {
-        if pt == PieceType::Pawn && (between & pawn_mask).is_empty() {
-            // 合駒マスに歩を打てない (二歩 / 行き所なし) → 歩独占を記録しない．
-            continue;
-        }
-        if board.hand[us.index()][hi] == 0 {
-            // 防御が pr を持っていない → 攻めが独占 → 攻めの枚数を証明駒に記録．
-            ph[hi] = board.hand[them.index()][hi];
+    for (kind, &pt) in PieceType::HAND_PIECES.iter().enumerate() {
+        let unread = board.hand[attacker.index()][kind] == 0;
+        if unread && hand[kind] > 0 && board.has_checking_drop(attacker, pt, king_sq) {
+            hand[kind] = 0;
         }
     }
-    ph
+    hand
 }
 
-/// 終端 (防御側 0 手 = 即詰) AND ノードの証明駒．
+/// `defender` の玉への王手を，間に駒を置いて防げるマス．
 ///
-/// 子なし版 = `add_if_hand_gives_other_evasions(board, 空)`．
-/// 接触王手なら `[0; 7]`，離れ王手なら攻め方が独占する合駒駒を記録する．
-#[inline]
-pub(super) fn proof_hand_terminal_and(board: &Board) -> [u8; HAND_KINDS] {
-    add_if_hand_gives_other_evasions(board, [0; HAND_KINDS])
-}
-
-/// 証明駒集約器 (AND ノード用)．
-///
-/// `update` で各子の証明駒を要素 max し，`get` で `add_if_hand_gives_other_evasions` 補正を施す．
-pub(super) struct ProofHandSet {
-    val: [u8; HAND_KINDS],
-}
-
-impl ProofHandSet {
-    #[inline]
-    pub(super) fn new() -> Self {
-        Self {
-            val: [0; HAND_KINDS],
-        }
-    }
-
-    /// 子局面の証明駒を要素 max で取り込む．
-    #[inline]
-    pub(super) fn update(&mut self, child: &[u8; HAND_KINDS]) {
-        self.val = hand_max(&self.val, child);
-    }
-
-    /// 現局面 (AND, 防御側手番) の証明駒を取得する．
-    #[inline]
-    pub(super) fn get(&self, board: &Board) -> [u8; HAND_KINDS] {
-        add_if_hand_gives_other_evasions(board, self.val)
-    }
-}
-
-// ===================== 反証駒 (disproof hand) =====================
-
-/// 攻め方 (`us`) が駒種 `pr` を打って防御側玉 (`king_sq`) に王手できるマス集合．
-///
-/// 王手判定の逆利きロジックを鏡像化する．王手の完全性
-/// (= 王手できるマスを取りこぼさない) が反証駒 soundness の要諦 (取りこぼすと false-NoMate)．
-/// `defender` は玉の色 (= `us.opponent()`)，方向性のある駒 (歩/桂/香) の利き反転に使う．
-#[inline]
-fn drop_check_squares(board: &Board, pr: PieceType, king_sq: Square, defender: Color) -> Bitboard {
-    let occ = board.all_occupied();
-    match pr {
-        PieceType::Pawn => attack::step_attacks(defender, PieceType::Pawn, king_sq),
-        PieceType::Knight => attack::step_attacks(defender, PieceType::Knight, king_sq),
-        PieceType::Silver => attack::step_attacks(defender, PieceType::Silver, king_sq),
-        PieceType::Gold => attack::step_attacks(defender, PieceType::Gold, king_sq),
-        PieceType::Lance => attack::lance_attacks(defender, king_sq, occ),
-        PieceType::Bishop => attack::bishop_attacks(king_sq, occ),
-        PieceType::Rook => attack::rook_attacks(king_sq, occ),
+/// 王手が無い，両王手，玉に隣接した王手なら空．
+fn interposable_squares(board: &Board, defender: Color) -> Bitboard {
+    let checkers = board.checkers_of(defender);
+    match (board.king_square(defender), checkers.lsb()) {
+        (Some(king), Some(checker)) if checkers.count() == 1 => attack::between_bb(king, checker),
         _ => Bitboard::EMPTY,
     }
 }
 
-/// 反証駒の soundness keystone．
-///
-/// OR ノード (攻め側手番) で不詰が判明したとき，子局面の反証駒を集約した `dh` から，
-/// 「攻め方が今持っていないが，持てば新たな王手 (駒打ち) ができてしまう駒種」を**除く**．
-/// その駒種は子探索に含まれていない王手手を生むため，「その駒があっても不詰」とは言えない．
-///
-/// - `us` = `board.turn` = 攻め側．`them` = 防御側 (玉)．
-/// - 攻め方が既に持っている駒種 (`board.hand[us][hi] != 0`) は対象外 (子探索に含まれている)．
-/// - 歩は二歩 (玉の筋に攻め方の歩が既にある) なら打てないので除かない．
-pub(super) fn remove_if_hand_gives_other_checks(
-    board: &Board,
-    dh: [u8; HAND_KINDS],
-) -> [u8; HAND_KINDS] {
-    let us = board.turn;
-    let them = us.opponent();
-    let king_sq = match board.king_square(them) {
-        Some(k) => k,
-        None => return dh,
+/// `us` が歩を打てる空きマス (二歩と，行き所のない最奥の段を除く)．
+fn pawn_droppable(board: &Board, us: Color) -> Bitboard {
+    let own_pawns = board.piece_bb[us.index()][PieceType::Pawn as usize];
+    let last_rank = match us {
+        Color::Black => 0,
+        Color::White => 8,
     };
-    let droppable = !board.all_occupied();
-
-    let mut dh = dh;
-    for (hi, &pr) in PieceType::HAND_PIECES.iter().enumerate() {
-        if board.hand[us.index()][hi] != 0 || dh[hi] == 0 {
-            // 攻め方が既に持っている or 反証駒に元々入っていない → 対象外．
-            continue;
-        }
-        if pr == PieceType::Pawn {
-            let us_pawns = board.piece_bb[us.index()][PieceType::Pawn as usize];
-            if (us_pawns & Bitboard::file_mask(king_sq.col())).is_not_empty() {
-                // 二歩で歩を打てない → 反証駒から除かない．
-                continue;
-            }
-        }
-        if (drop_check_squares(board, pr, king_sq, them) & droppable).is_not_empty() {
-            // pr を持てば駒打ち王手ができる → 「pr があっても不詰」は言えない → 除く．
-            dh[hi] = 0;
-        }
-    }
-    dh
-}
-
-/// 終端 (攻め側に王手手なし = 不詰) OR ノードの反証駒．
-///
-/// 子なし版 = `remove_if_hand_gives_other_checks(board, max)`．攻め方が打って
-/// 王手できる駒種を最大集合から除いた残り (= 「これらの駒を持っていても王手すらできない」)．
-#[inline]
-pub(super) fn disproof_hand_terminal_or(board: &Board) -> [u8; HAND_KINDS] {
-    remove_if_hand_gives_other_checks(board, PieceType::MAX_HAND_COUNT)
-}
-
-/// 反証駒集約器 (OR ノード用)．
-///
-/// init は各駒種最大枚数．`update` で各子の反証駒を要素 min し，`get` で
-/// `remove_if_hand_gives_other_checks` 補正を施す．
-pub(super) struct DisproofHandSet {
-    val: [u8; HAND_KINDS],
-}
-
-impl DisproofHandSet {
-    #[inline]
-    pub(super) fn new() -> Self {
-        Self {
-            val: PieceType::MAX_HAND_COUNT,
-        }
-    }
-
-    /// 子局面の反証駒を要素 min で取り込む．
-    #[inline]
-    pub(super) fn update(&mut self, child: &[u8; HAND_KINDS]) {
-        self.val = hand_min(&self.val, child);
-    }
-
-    /// 現局面 (OR, 攻め側手番) の反証駒を取得する．
-    #[inline]
-    pub(super) fn get(&self, board: &Board) -> [u8; HAND_KINDS] {
-        remove_if_hand_gives_other_checks(board, self.val)
-    }
+    !(board.all_occupied() | own_pawns.occupied_files() | Bitboard::rank_mask(last_rank))
 }
 
 /// 持ち駒の要素ごと比較: a の全要素が b 以上なら true．
@@ -376,11 +180,37 @@ mod tests {
     }
 
     #[test]
-    fn hand_max_min_clip_basic() {
-        let a = [2, 0, 1, 0, 3, 0, 0];
-        let b = [1, 5, 0, 0, 4, 0, 1];
-        assert_eq!(hand_max(&a, &b), [2, 5, 1, 0, 4, 0, 1]);
-        assert_eq!(hand_min(&a, &b), [1, 0, 0, 0, 3, 0, 0]);
+    fn hand_before_undoes_drops_and_captures() {
+        // 黒番: 持ち駒は金．5b には白の成銀がいて，5c の黒の飛で取れる．
+        let b = board("4k4/4+s4/4R4/9/9/9/9/9/4K4 b G 1");
+        let sq = |col, row| crate::types::Square::new(col, row);
+        let gold_drop = Move::new_drop(sq(0, 4), PieceType::Gold);
+        assert_eq!(
+            hand_before(&b, gold_drop, [0; HAND_KINDS]),
+            [0, 0, 0, 0, 1, 0, 0]
+        );
+        let capture = Move::new_move(sq(4, 2), sq(4, 1), false, 28, PieceType::Rook as u8);
+        assert_eq!(
+            hand_before(&b, capture, [0, 0, 0, 1, 0, 0, 0]),
+            [0; HAND_KINDS]
+        );
+        // 取った駒が条件に入っていなければ，そのまま．
+        assert_eq!(
+            hand_before(&b, capture, [1, 0, 0, 0, 0, 0, 0]),
+            [1, 0, 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn escape_by_interposition_leaves_one_piece_to_the_defender() {
+        let b = board("4k4/9/9/9/9/9/9/9/K3L4 w 2Gg 1");
+        let drop = Move::new_drop(crate::types::Square::new(4, 4), PieceType::Gold);
+        let limit = refutation_hand_by_escape(&b, drop, PieceType::MAX_HAND_COUNT);
+        assert_eq!(
+            limit,
+            [18, 4, 4, 4, 2, 2, 2],
+            "金は合計 3 枚のうち 2 枚まで"
+        );
     }
 
     #[test]
@@ -388,7 +218,7 @@ mod tests {
         // 白玉 5a に黒金 5b が接触王手．間が無いので証明駒は空．
         let b = board("4k4/4G4/9/9/9/9/9/9/4K4 w - 1");
         assert_single_check(&b, false);
-        assert_eq!(proof_hand_terminal_and(&b), [0; HAND_KINDS]);
+        assert_eq!(proof_hand(&b, std::iter::empty()), [0; HAND_KINDS]);
     }
 
     #[test]
@@ -398,7 +228,7 @@ mod tests {
         // 香は盤上(持ち駒0)なので記録されない．
         let b = board("4k4/9/9/9/9/9/9/9/K3L4 w G 1");
         assert_single_check(&b, true);
-        assert_eq!(proof_hand_terminal_and(&b), [0, 0, 0, 0, 1, 0, 0]);
+        assert_eq!(proof_hand(&b, std::iter::empty()), [0, 0, 0, 0, 1, 0, 0]);
     }
 
     #[test]
@@ -406,7 +236,7 @@ mod tests {
         // 同上だが防御(白)も金を1枚持つ → 防御が合駒できるので独占記録しない → 空．
         let b = board("4k4/9/9/9/9/9/9/9/K3L4 w Gg 1");
         assert_single_check(&b, true);
-        assert_eq!(proof_hand_terminal_and(&b), [0; HAND_KINDS]);
+        assert_eq!(proof_hand(&b, std::iter::empty()), [0; HAND_KINDS]);
     }
 
     #[test]
@@ -415,7 +245,7 @@ mod tests {
         // 歩独占が記録される (歩=index0=2)．
         let b = board("4k4/9/9/9/9/9/9/9/K3L4 w 2P 1");
         assert_single_check(&b, true);
-        assert_eq!(proof_hand_terminal_and(&b), [2, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(proof_hand(&b, std::iter::empty()), [2, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -425,63 +255,67 @@ mod tests {
         // 黒は歩1枚を持つが歩は skip されるので証明駒は空．
         let b = board("8k/9/9/5B3/9/9/9/6pp1/K8 w P 1");
         assert_single_check(&b, true);
-        assert_eq!(proof_hand_terminal_and(&b), [0; HAND_KINDS]);
+        assert_eq!(proof_hand(&b, std::iter::empty()), [0; HAND_KINDS]);
     }
 
     #[test]
     fn no_check_returns_input_unchanged() {
-        // 無王手局面では add_if は恒等．
+        // 王手が掛かっていなければ補正は無い．
         let b = board("4k4/9/9/9/9/9/9/9/4K4 w - 1");
         assert_eq!(b.checkers_of(b.turn).count(), 0, "setup: no check");
         let input = [1, 2, 3, 0, 0, 0, 0];
-        assert_eq!(add_if_hand_gives_other_evasions(&b, input), input);
+        assert_eq!(proof_hand(&b, std::iter::once(input)), input);
     }
 
     #[test]
-    fn proof_hand_set_update_then_get() {
-        // 接触王手局面で 2 子の証明駒を要素 max 集約．get は接触なので add_if no-op．
+    fn proof_hand_covers_every_reply() {
+        // 隣接した王手なので補正は無く，2 つの応手の多い方がそのまま残る．
         let b = board("4k4/4G4/9/9/9/9/9/9/4K4 w - 1");
-        let mut set = ProofHandSet::new();
-        set.update(&[2, 0, 0, 0, 0, 0, 0]);
-        set.update(&[1, 0, 0, 2, 0, 0, 0]);
-        assert_eq!(set.get(&b), [2, 0, 0, 2, 0, 0, 0]);
+        let children = [[2, 0, 0, 0, 0, 0, 0], [1, 0, 0, 2, 0, 0, 0]];
+        assert_eq!(proof_hand(&b, children.into_iter()), [2, 0, 0, 2, 0, 0, 0]);
     }
 
     // ---- 反証駒 (disproof hand) ----
 
     #[test]
-    fn disproof_hand_set_init_and_min() {
-        assert_eq!(DisproofHandSet::new().val, PieceType::MAX_HAND_COUNT);
-        let mut set = DisproofHandSet::new();
-        set.update(&[1, 2, 3, 4, 2, 1, 1]);
-        set.update(&[2, 1, 0, 4, 2, 2, 0]);
-        assert_eq!(set.val, [1, 1, 0, 4, 2, 1, 0]); // 要素 min
+    fn refutation_hand_is_limited_by_the_weakest_child() {
+        // 攻め方が全種類を持っているので，持ち駒の補正は掛からない．
+        let b = board("4k4/9/9/9/9/9/9/9/4K4 b RBGSNLP 1");
+        let children = [[1, 2, 3, 4, 2, 1, 1], [2, 1, 0, 4, 2, 2, 0]];
+        assert_eq!(
+            refutation_hand(&b, children.into_iter()),
+            [1, 1, 0, 4, 2, 1, 0]
+        );
+        assert_eq!(
+            refutation_hand(&b, std::iter::empty()),
+            PieceType::MAX_HAND_COUNT
+        );
     }
 
     #[test]
-    fn remove_if_removes_checkable_rook_when_attacker_lacks_it() {
+    fn refutation_hand_removes_checkable_rook_when_attacker_lacks_it() {
         // 黒玉 9a，白玉 5e (露出)，黒番 (攻め)．黒は飛を持っていない．
         // 飛を打てば 5e に筋/段で王手できる → 反証駒から飛を除く．
         let b = board("K8/9/9/9/4k4/9/9/9/9 b - 1");
         assert_eq!(b.turn, Color::Black);
         assert!(b.king_square(Color::White).is_some());
-        let out = remove_if_hand_gives_other_checks(&b, [0, 0, 0, 0, 0, 0, 2]);
+        let out = refutation_hand(&b, std::iter::once([0, 0, 0, 0, 0, 0, 2]));
         assert_eq!(out[6], 0, "rook removed (droppable check on exposed king)");
     }
 
     #[test]
-    fn remove_if_keeps_rook_attacker_already_holds() {
+    fn refutation_hand_keeps_rook_attacker_already_holds() {
         // 黒が飛を持っている → 飛打ちは子探索に含まれる → 反証駒から除かない．
         let b = board("K8/9/9/9/4k4/9/9/9/9 b R 1");
-        let out = remove_if_hand_gives_other_checks(&b, [0, 0, 0, 0, 0, 0, 2]);
+        let out = refutation_hand(&b, std::iter::once([0, 0, 0, 0, 0, 0, 2]));
         assert_eq!(out[6], 2, "held rook is kept");
     }
 
     #[test]
-    fn remove_if_keeps_nifu_pawn_but_removes_rook() {
+    fn refutation_hand_keeps_nifu_pawn_but_removes_rook() {
         // 白玉 1a，黒歩が筋1 (1e) にある，黒番．二歩で歩打ち不可 → 歩は残す，飛は除く．
         let b = board("8k/9/9/9/8P/9/9/9/K8 b - 1");
-        let out = remove_if_hand_gives_other_checks(&b, [5, 0, 0, 0, 0, 0, 2]);
+        let out = refutation_hand(&b, std::iter::once([5, 0, 0, 0, 0, 0, 2]));
         assert_eq!(out[0], 5, "pawn kept by nifu");
         assert_eq!(out[6], 0, "rook removed (can drop-check 1a)");
     }

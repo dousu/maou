@@ -13,8 +13,7 @@ use super::CheckCache;
 /// path 配列の容量 (= 探索深さの上限 + 1)．
 ///
 /// **長手数詰将棋 (ミクロコスモス級 1525 手など) に対応するため 2048**．
-/// `depth < PATH_CAPACITY` を assert し，`path_key` の per-ply Zobrist テーブルも
-/// この幅で確保する ([`super::path_key`])．path stack (`path_depths`/`dom_path`) や
+/// `depth < PATH_CAPACITY` を assert する．path stack (`path_depths`/`dom_path`) や
 /// `expansion_stack` は実深さで動的成長するため PATH_CAPACITY には依存しない．
 pub(super) const PATH_CAPACITY: usize = 2048;
 
@@ -77,12 +76,12 @@ impl StopReason {
 /// 探索進捗のスナップショット．
 ///
 /// `collect_progress=true` のとき，root 反復深化ループの各イテレーションで
-/// 1 点ずつ記録される (初回 DEPTH_MAX 探索および find_shortest の各短縮探索を含む)．
+/// 1 点ずつ記録される (初回の手数無制限の探索および find_shortest の各短縮探索を含む)．
 /// pn が 0 へ下降しているか (詰みに接近)／dn が 0 へ下降しているか (不詰に接近) で，
 /// 予算追加の有効性を外挿判断できる．
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgressSample {
-    /// この時点の累積探索ノード数 (emplace 呼び出し回数)．
+    /// この時点の累積探索ノード数 (ノードを開いた回数)．
     pub nodes: u64,
     /// 探索開始からの経過時間 (ミリ秒)．
     pub elapsed_ms: u64,
@@ -90,7 +89,7 @@ pub struct ProgressSample {
     pub pn: u64,
     /// root の反証数 (0 = 不詰証明)．
     pub dn: u64,
-    /// この反復で探索している mate-length 上限 (初回は DEPTH_MAX，短縮探索では d-2)．
+    /// この反復で探索している mate-length 上限 (初回は無制限，短縮探索では d-2)．
     pub mate_len: u32,
 }
 
@@ -205,15 +204,14 @@ pub struct DfPnSolver {
     /// 連続パス保持と同型の flat スタック ([`super::path_stack::PathStack`])．
     /// `FxHashMap` の散在 DRAM アクセスを排して memory-bound を解消する (探索不変)．
     pub(super) path_depths: super::path_stack::PathStack,
-    /// mid 探索ノード数 (= emplace 呼び出し回数)．
+    /// 探索ノード数 (= ノードを開いた回数)．
     pub(super) nodes: u64,
-    /// mid double-count elimination 用の明示的 expansion stack．
-    /// 各 search_impl frame が自 LocalExpansion を push/truncate し，祖先を辿れるようにする．
-    pub(super) expansion_stack: Vec<super::search::expansion::LocalExpansion>,
-    /// mid build_expansion の per-node Vec 再利用 pool (node pop で返却・再取得)．
-    /// ヒープ alloc/free を削減する (探索不変; [`super::search::BufPool`])．
+    /// 今読んでいる経路のノード (root が先頭)．合流の補正で祖先を調べるため，再帰の
+    /// 呼び出しごとではなく 1 本にまとめて持つ．
+    pub(super) expansion_stack: Vec<super::search::expansion::ExpandedNode>,
+    /// 読み終えたノードの領域の使い回し ([`super::search::BufPool`])．
     pub(super) expansion_buf_pool: super::search::BufPool,
-    /// mid double-count elimination 発火数 (診断用)．
+    /// 合流の補正が働いた回数 (診断用)．
     pub(super) dag_fires: u64,
     /// mid 探索 path 上の hand-dominance 反復検出．
     /// position_key → 現探索 path 上の祖先 `(attacker_hand, depth)` のスタック．
