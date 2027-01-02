@@ -1,7 +1,8 @@
 [package]
 name = "maou_rust"
-version = "0.46.0"
+version = "0.46.1"
 edition = "2021"
+license = "BSD-2-Clause"
 
 [lib]
 name = "_rust"

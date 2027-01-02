@@ -1,7 +1,8 @@
 [package]
 name = "maou_shogi"
-version = "5.14.3"
+version = "5.14.4"
 edition = "2021"
+license = "BSD-2-Clause"
 description = "Shogi (Japanese chess) engine library for the maou project"
 
 [lib]

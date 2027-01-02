@@ -1,92 +1,36 @@
-//! 探索経路を表す経路ハッシュ (path key)．
+//! 探索経路を表す 64bit のハッシュ (path key)．
 //!
-//! 探索経路を表す Zobrist ハッシュ．各手の寄与を**深さ (ply) ごとに変える**ことで，手順が前後して
-//! 同じ局面に至る経路同士でハッシュが衝突しないようにする．mid の
-//! repetition 検出 ([`super::tt`]) のキーに使う．
+//! 千日手の結果は局面だけでは決まらず，そこへ至る経路にも依存する．そこで千日手の記録
+//! ([`super::tt`]) は，局面ではなく経路を鍵にして引く．
 //!
-//! `path_key_after` は XOR 差分なので逆写像も同じ関数 (before/after が同一)．
-
-use std::sync::LazyLock;
+//! 経路の鍵は「何手目に何を指したか」を 1 手ずつ 64bit 値へ混ぜ，XOR で重ねた値とする．
+//! 手数も混ぜるので，同じ手を違う順で指した経路は別の鍵になる．経路を鍵にして千日手を
+//! 記録する考え方は KomoringHeights を参考にした．
 
 use crate::moves::Move;
 
-use super::solver::PATH_CAPACITY;
+/// [`Move`] の値のうち，どの手かを決める下位ビット (移動先 7 + 移動元か打つ駒 7 + 成り 1)．
+/// 上位には取った駒などの付随情報が入るので混ぜない．
+const MOVE_ID_BITS: u32 = 0x7FFF;
 
-/// 盤面マス数．
-const SQ_NB: usize = 81;
-/// 深さ index の上限 (= path stack 容量)．
-const MAX_PLY: usize = PATH_CAPACITY;
-/// 持ち駒駒種数．
-const HAND_KINDS: usize = crate::types::HAND_KINDS;
-
-/// 経路ハッシュの事前計算テーブル (深さ index 付き Zobrist)．
-/// 外側次元は `Vec` (ヒープ) で持つ — `MAX_PLY` が大きい (長手数対応) と
-/// `[[u64; MAX_PLY]; SQ_NB]` の一括構築が test thread の小スタックを溢れさせるため．
-struct PathKeyTables {
-    move_to: Vec<[u64; MAX_PLY]>,
-    move_from: Vec<[u64; MAX_PLY]>,
-    promote: [u64; MAX_PLY],
-    dropped_pr: Vec<[u64; MAX_PLY]>,
-}
-
-/// splitmix64 PRNG (固定 seed 334334)．
-#[inline]
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-static TABLES: LazyLock<PathKeyTables> = LazyLock::new(|| {
-    let mut s: u64 = 334_334;
-    let mut t = PathKeyTables {
-        move_to: vec![[0; MAX_PLY]; SQ_NB],
-        move_from: vec![[0; MAX_PLY]; SQ_NB],
-        promote: [0; MAX_PLY],
-        dropped_pr: vec![[0; MAX_PLY]; HAND_KINDS],
-    };
-    for sq in 0..SQ_NB {
-        for d in 0..MAX_PLY {
-            t.move_from[sq][d] = splitmix64(&mut s);
-            t.move_to[sq][d] = splitmix64(&mut s);
-        }
-    }
-    // 乱数を引く順序は添字ループと同じ (行優先) — 表の値を変えない
-    for v in t.promote.iter_mut() {
-        *v = splitmix64(&mut s);
-    }
-    for row in t.dropped_pr.iter_mut() {
-        for v in row.iter_mut() {
-            *v = splitmix64(&mut s);
-        }
-    }
-    t
-});
-
-/// 現在の `path_key` と手 `m` (深さ `ply` で指す) から 1 手後の path key を返す．
+/// 現在の経路の鍵 `path_key` から，`ply` 手目に `m` を指した後の鍵を返す．
 ///
-/// XOR 差分なので
-/// `path_key_after(path_key_after(k, m, ply), m, ply) == k` (逆写像も同関数)．
+/// XOR で重ねるだけなので，同じ引数でもう一度呼ぶと元の鍵へ戻る．
 #[inline]
 pub(super) fn path_key_after(path_key: u64, m: Move, ply: usize) -> u64 {
-    let t = &*TABLES;
-    let p = ply.min(MAX_PLY - 1);
-    let mut k = path_key ^ t.move_to[m.to_sq().index()][p];
-    if m.is_drop() {
-        if let Some(pt) = m.drop_piece_type() {
-            if let Some(hi) = pt.hand_index() {
-                k ^= t.dropped_pr[hi][p];
-            }
-        }
-    } else {
-        k ^= t.move_from[m.from_sq().index()][p];
-        if m.is_promotion() {
-            k ^= t.promote[p];
-        }
-    }
-    k
+    path_key ^ scramble(((ply as u64) << 32) | u64::from(m.raw_u32() & MOVE_ID_BITS))
+}
+
+/// 近い値どうしがばらばらの 64bit 値になるように混ぜる (splitmix64 の攪拌関数)．
+///
+/// 手ごとの乱数表を持つ代わりに計算で済ませる．表は手数の上限だけ場所を取り，引くたびに
+/// メモリを読むことになる．
+#[inline]
+const fn scramble(x: u64) -> u64 {
+    let x = x.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
 }
 
 #[cfg(test)]

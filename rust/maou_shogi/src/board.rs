@@ -7,9 +7,8 @@ use crate::types::{Color, Piece, PieceType, Square, HAND_KINDS, PIECE_BB_SIZE};
 use crate::zobrist::ZOBRIST;
 
 thread_local! {
-    /// `Board::do_move` の累積呼び出し回数 (KH `Threads.nodes_searched()` = USI `info nodes`
-    /// と同単位)．dfpn ソルバーの忠実度計測用: KH の do_move 数と直接突合する．SearchImpl 訪問数
-    /// (`v3_nodes`) とは別単位なので混同しないこと．single-thread 前提の非 atomic Cell．
+    /// `Board::do_move` の累積呼び出し回数．KomoringHeights が USI の `info nodes` で返す数と同じ
+    /// 単位なので，読む量を比べるのに使う．dfpn の探索ノード数とは別の単位なので混同しないこと．single-thread 前提の非 atomic Cell．
     static DO_MOVE_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// mate_move_in_1ply の None ケース (開き王手/両王手) do_move 検証回数 (do_moves breakdown 用)．
     static MATE1PLY_NONE_DM: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -39,6 +38,42 @@ pub fn mate1ply_none_dm() -> u64 {
 pub(crate) fn bump_mate1ply_none_dm() {
     MATE1PLY_NONE_DM.with(|c| c.set(c.get() + 1));
 }
+
+/// `[攻め方][玉のマス][駒種]` → その駒がそこに居れば，ほかに駒の無い盤で 1 手動かして
+/// 直接王手を掛けられるマスの集合．
+type DirectCheckSources = [[[Bitboard; PIECE_BB_SIZE]; 81]; 2];
+
+/// [`DirectCheckSources`] の実体 (初回に 1 度だけ作る)．
+///
+/// 定義どおりに「駒を置く → 動かす (成れるなら成る手も) → 動いた先の利きを見る」を全マスで
+/// 数え上げて作る．駒種ごとの逆算は書かない．玉は通り抜けられるものとして扱う．
+static DIRECT_CHECK_SOURCES: std::sync::LazyLock<Box<DirectCheckSources>> =
+    std::sync::LazyLock::new(|| {
+        let mut table: Box<DirectCheckSources> =
+            Box::new([[[Bitboard::EMPTY; PIECE_BB_SIZE]; 81]; 2]);
+        let squares = || (0..81u8).map(Square::from_raw_u8);
+        for us in [Color::Black, Color::White] {
+            for pt in (1..PIECE_BB_SIZE as u8).filter_map(PieceType::from_u8) {
+                if pt == PieceType::King {
+                    continue; // 玉で王手は掛けられない
+                }
+                for from in squares() {
+                    for to in attack::piece_attacks(us, pt, from, Bitboard::EMPTY) {
+                        let mut checked = attack::piece_attacks(us, pt, to, Bitboard::EMPTY);
+                        if from.is_promotion_zone(us) || to.is_promotion_zone(us) {
+                            if let Some(promoted) = pt.promoted() {
+                                checked |= attack::piece_attacks(us, promoted, to, Bitboard::EMPTY);
+                            }
+                        }
+                        for king in checked {
+                            table[us.index()][king.index()][pt as usize].set(from);
+                        }
+                    }
+                }
+            }
+        }
+        table
+    });
 
 /// 入玉宣言 (27 点法) の駒点数: 大駒 (飛角龍馬) は 5 点，その他小駒は 1 点．
 /// 玉は呼び出し側で除外済みとする ([`Board::nyugyoku_declarable`])．
@@ -871,195 +906,55 @@ impl Board {
         }
     }
 
-    /// KH `DoesHaveMatePossibility` (typedefs.hpp:310) の忠実移植．OR node 限定の簡易不詰判定．
+    /// `us` (攻め方) に王手を掛ける手段が残っているかを，**見落とさない側に倒して**判定する．
     ///
-    /// `us` (攻め方) が敵玉に王手をかけられる *可能性* を **blocker 無視の over-approximation** で返す．
-    /// - `false` → 確実に王手手段なし (= 不詰確定)．
-    /// - `true`  → 不明 (実際には王手が無いこともある; KH check_candidate_bb と同じ保守性)．
+    /// - `false` → 王手は 1 つも無い (= その手番での詰みは無い)．
+    /// - `true`  → 王手があるかもしれない．盤上の駒の通り道や行き先がふさがっているかは
+    ///   見ないので，実際には王手が無いこともある．
     ///
-    /// look-ahead disproof (`check_obvious_final_or_node_v4`) を KH と一致させるための判定．maou の
-    /// exact `generate_check_moves` は KH の本判定より厳密で，blocker で塞がれた王手候補を不詰と即断
-    /// (KH は defer) してしまい探索経路が乖離する．本判定を使うと KH と同じ局面で disproof を保留する．
+    /// 王手になる手は次の 3 通りしか無いので，そのどれかがありうるかを見る．
+    /// 1. 駒を打つ王手 ([`Board::can_drop_with_check`]; 空きマスと二歩は正確に見る)．
+    /// 2. 盤上の駒を動かして直接掛ける王手 ([`DIRECT_CHECK_SOURCES`] の表を引く)．
+    /// 3. 開き王手 ([`Board::compute_discoverers`])．
+    ///
+    /// 見落とさない側に倒した判定で不詰を先に確定させる使い方は KomoringHeights の
+    /// `DoesHaveMatePossibility` を参考にした．
     pub fn does_have_mate_possibility(&self, us: Color) -> bool {
-        let them = us.opponent();
-        let king_sq = match self.king_square(them) {
-            Some(k) => k,
-            None => return false,
+        let Some(king_sq) = self.king_square(us.opponent()) else {
+            return false;
         };
-        let all_occ = self.all_occupied();
-        let empty = !all_occ;
-        let us_pb = &self.piece_bb[us.index()];
+        let pieces = &self.piece_bb[us.index()];
+        let sources = &DIRECT_CHECK_SOURCES[us.index()][king_sq.index()];
+        pieces
+            .iter()
+            .zip(sources)
+            .any(|(&bb, &from)| (bb & from).is_not_empty())
+            || self.can_drop_with_check(us, king_sq)
+            || self.compute_discoverers(us, king_sq).is_not_empty()
+    }
 
-        // 1. 駒打ち王手 (occupancy 考慮 = KH check_squares と同じ exact)．
-        for (hi, &pr) in PieceType::HAND_PIECES.iter().enumerate() {
-            if self.hand[us.index()][hi] == 0 {
-                continue;
-            }
-            if pr == PieceType::Pawn
-                && (us_pb[PieceType::Pawn as usize] & Bitboard::file_mask(king_sq.col()))
-                    .is_not_empty()
-            {
-                continue; // 二歩
-            }
-            // 玉から見た pr の逆利き = pr を打って王手になるマス．
-            let cs = match pr {
-                PieceType::Pawn => attack::step_attacks(them, PieceType::Pawn, king_sq),
-                PieceType::Knight => attack::step_attacks(them, PieceType::Knight, king_sq),
-                PieceType::Silver => attack::step_attacks(them, PieceType::Silver, king_sq),
-                PieceType::Gold => attack::step_attacks(them, PieceType::Gold, king_sq),
-                PieceType::Lance => attack::lance_attacks(them, king_sq, all_occ),
-                PieceType::Bishop => attack::bishop_attacks(king_sq, all_occ),
-                PieceType::Rook => attack::rook_attacks(king_sq, all_occ),
-                _ => Bitboard::EMPTY,
-            };
-            if (cs & empty).is_not_empty() {
-                return true;
-            }
-        }
+    /// `us` が持ち駒を打って `king_sq` の玉に王手を掛けられるか (打ち歩詰めは見ない)．
+    fn can_drop_with_check(&self, us: Color, king_sq: Square) -> bool {
+        PieceType::HAND_PIECES
+            .iter()
+            .zip(&self.hand[us.index()])
+            .any(|(&pt, &count)| count > 0 && self.has_checking_drop(us, pt, king_sq))
+    }
 
-        // 2. 盤上駒の王手候補 (blocker 無視 = KH `CheckCandidateBB`, bitboard.cpp:421-481 を忠実移植)．
-        //    成り (敵陣) による金化・馬化の augmentation を含む over-approx．
-        let king_bb = Bitboard::from_square(king_sq);
-        let not_k = !king_bb;
-        let empty_occ = Bitboard::EMPTY;
-        // enemy_field(us) = us の成りゾーン (us が敵玉に向かう側の 3 段)．
-        let ef = match us {
-            Color::Black => {
-                Bitboard::rank_mask(0) | Bitboard::rank_mask(1) | Bitboard::rank_mask(2)
-            }
-            Color::White => {
-                Bitboard::rank_mask(6) | Bitboard::rank_mask(7) | Bitboard::rank_mask(8)
-            }
-        };
-        // enemyGold = goldEffect(them, ksq) & enemy_field(us)．
-        let enemy_gold = attack::step_attacks(them, PieceType::Gold, king_sq) & ef;
-        // FOREACH(bb, step pt): ∪_{s∈bb} step_attacks(them, pt, s)．
-        let union_step = |bb: Bitboard, pt: PieceType| -> Bitboard {
-            let mut acc = Bitboard::EMPTY;
-            let mut b = bb;
-            while b.is_not_empty() {
-                acc |= attack::step_attacks(them, pt, b.pop_lsb());
-            }
-            acc
-        };
-        // FOREACH(bb, ef & silverEffect): ∪_{s∈bb} (ef & silver(them,s))．
-        let union_silver_ef = |bb: Bitboard| -> Bitboard {
-            let mut acc = Bitboard::EMPTY;
-            let mut b = bb;
-            while b.is_not_empty() {
-                acc |= ef & attack::step_attacks(them, PieceType::Silver, b.pop_lsb());
-            }
-            acc
-        };
-        // FOREACH_BR(bb, bishop): ∪_{s∈bb} bishop(s, 0)．
-        let union_bishop = |bb: Bitboard| -> Bitboard {
-            let mut acc = Bitboard::EMPTY;
-            let mut b = bb;
-            while b.is_not_empty() {
-                acc |= attack::bishop_attacks(b.pop_lsb(), empty_occ);
-            }
-            acc
-        };
-
-        // 飛・龍は無条件全域 (KH: pieces(ROOK_DRAGON))．
-        if (us_pb[PieceType::Rook as usize] | us_pb[PieceType::Dragon as usize]).is_not_empty() {
-            return true;
-        }
-        // 歩: ∪pawn(pawn_check) ∪ ∪pawn(enemyGold)．
-        let pawns = us_pb[PieceType::Pawn as usize];
-        if pawns.is_not_empty() {
-            let pawn_check = attack::step_attacks(them, PieceType::Pawn, king_sq);
-            let cand = (union_step(pawn_check, PieceType::Pawn)
-                | union_step(enemy_gold, PieceType::Pawn))
-                & not_k;
-            if (pawns & cand).is_not_empty() {
-                return true;
+    /// `us` が駒 `pt` を持っていたとして，打って `king_sq` の玉に王手を掛けられるマスがあるか．
+    ///
+    /// 空きマスと二歩は見る．打ち歩詰めは見ない．
+    pub(crate) fn has_checking_drop(&self, us: Color, pt: PieceType, king_sq: Square) -> bool {
+        if pt == PieceType::Pawn {
+            let own_pawns = self.piece_bb[us.index()][PieceType::Pawn as usize];
+            if (own_pawns & Bitboard::file_mask(king_sq.col())).is_not_empty() {
+                return false;
             }
         }
-        // 香: lanceStepEffect(them,ksq) + (玉が敵陣なら両隣 file の香利き)．
-        let lances = us_pb[PieceType::Lance as usize];
-        if lances.is_not_empty() {
-            let mut cand = attack::lance_attacks(them, king_sq, empty_occ);
-            if (ef & king_bb).is_not_empty() {
-                let (c, r) = (king_sq.col(), king_sq.row());
-                if c > 0 {
-                    cand |= attack::lance_attacks(them, Square::new(c - 1, r), empty_occ);
-                }
-                if c < 8 {
-                    cand |= attack::lance_attacks(them, Square::new(c + 1, r), empty_occ);
-                }
-            }
-            if (lances & cand).is_not_empty() {
-                return true;
-            }
-        }
-        // 桂: ∪knight(knight_check ∪ enemyGold)．
-        let knights = us_pb[PieceType::Knight as usize];
-        if knights.is_not_empty() {
-            let kc = attack::step_attacks(them, PieceType::Knight, king_sq);
-            let cand = union_step(kc | enemy_gold, PieceType::Knight) & not_k;
-            if (knights & cand).is_not_empty() {
-                return true;
-            }
-        }
-        // 銀: ∪silver(silver_check) ∪ ∪silver(enemyGold) ∪ ∪(ef&silver)(gold_check)．
-        let silvers = us_pb[PieceType::Silver as usize];
-        if silvers.is_not_empty() {
-            let sc = attack::step_attacks(them, PieceType::Silver, king_sq);
-            let gc = attack::step_attacks(them, PieceType::Gold, king_sq);
-            let cand = (union_step(sc, PieceType::Silver)
-                | union_step(enemy_gold, PieceType::Silver)
-                | union_silver_ef(gc))
-                & not_k;
-            if (silvers & cand).is_not_empty() {
-                return true;
-            }
-        }
-        // 金系 (金/と/成香/成桂/成銀): ∪gold(gold_check)．
-        let golds = us_pb[PieceType::Gold as usize]
-            | us_pb[PieceType::ProPawn as usize]
-            | us_pb[PieceType::ProLance as usize]
-            | us_pb[PieceType::ProKnight as usize]
-            | us_pb[PieceType::ProSilver as usize];
-        if golds.is_not_empty() {
-            let gc = attack::step_attacks(them, PieceType::Gold, king_sq);
-            let cand = union_step(gc, PieceType::Gold) & not_k;
-            if (golds & cand).is_not_empty() {
-                return true;
-            }
-        }
-        // 角: ∪bishop(bishop_check) ∪ ∪bishop(king8&ef) ∪ ∪(ef&bishop)(king8)．
-        let bishops = us_pb[PieceType::Bishop as usize];
-        if bishops.is_not_empty() {
-            let king8 = attack::step_attacks(them, PieceType::King, king_sq);
-            let bc = attack::bishop_attacks(king_sq, empty_occ);
-            let mut cand = union_bishop(bc) | union_bishop(king8 & ef);
-            let mut b = king8;
-            while b.is_not_empty() {
-                cand |= ef & attack::bishop_attacks(b.pop_lsb(), empty_occ);
-            }
-            cand &= not_k;
-            if (bishops & cand).is_not_empty() {
-                return true;
-            }
-        }
-        // 馬 (KH: ROOK slot に horse 候補を格納): ∪horse(horse_check)．
-        let horses = us_pb[PieceType::Horse as usize];
-        if horses.is_not_empty() {
-            let hc = attack::horse_attacks(them, king_sq, empty_occ);
-            let mut cand = Bitboard::EMPTY;
-            let mut b = hc;
-            while b.is_not_empty() {
-                cand |= attack::horse_attacks(them, b.pop_lsb(), empty_occ);
-            }
-            cand &= not_k;
-            if (horses & cand).is_not_empty() {
-                return true;
-            }
-        }
-
-        // 3. 開き王手候補 (KH: blockers_for_king(them) & pieces(us))．
-        self.compute_discoverers(us, king_sq).is_not_empty()
+        // 玉のマスに玉方の駒として置いたときの利き = そこへ打てば王手になるマス．
+        let occupied = self.all_occupied();
+        let squares = attack::piece_attacks(us.opponent(), pt, king_sq, occupied);
+        (squares & !occupied).is_not_empty()
     }
 
     /// ビットボード演算のみで1手詰めを判定する(do_move/undo_move 不要)．
@@ -1450,7 +1345,7 @@ impl Board {
     ///
     /// 既定は EscInfo 版 (per-position キャッシュ; canonical の本体)．`effect_table` feature 有効かつ
     /// `EFFECT_MATE1PLY=1` のとき effect 版 (`occ_no_king` ray-walk) で駆動し，`EFFECT_MATE1PLY_VERIFY=1`
-    /// で両者を全候補突合 assert する (KH 忠実化の差分検証)．
+    /// で両者を全候補突合 assert する (effect 版が既定の版と同じ答えを返すことの検証)．
     #[allow(clippy::too_many_arguments)]
     #[inline]
     fn escape_attacked_after(
@@ -1583,12 +1478,12 @@ impl Board {
         }
     }
 
-    /// KH 忠実 effect 版 escape 利き判定: `occ_no_king` (王手後・玉除去) 上で直接評価する．
+    /// effect 版の escape 利き判定: `occ_no_king` (王手後・玉除去) 上で直接評価する．
     ///
     /// step 利きは占有非依存ゆえ from 除外で正確．slider 利きは `occ_no_king` (from 除去・to 追加・
     /// 玉除去を内包) 上で 8 方向を `RAY_MASKS`+bit-scan で辿り (PEXT 不使用)，esc の各方向最近接駒が
     /// 攻め方 slider なら利きあり．occ_no_king が遮断/開放/影利きを自然に内包するため pre-move からの
-    /// delta 補正が不要 = KH `effected_to` (board_effect + 影利き) と同値を after-move occ で直接得る．
+    /// delta 補正が不要 (利きの表に影の利きを足して求めるやねうら王の方法と同じ値が，after-move occ から直接得られる)．
     /// 注: `self.squares` は pre-move ゆえ ray-walk が返すマスは from(除去済で現れない)/to(=王手駒,
     /// checker_attacks で処理済) を除けば未移動駒＝squares 有効．
     #[cfg(feature = "effect_table")]
@@ -2526,7 +2421,7 @@ impl Board {
     }
 
     /// `do_move(m)` 後の `color` 側持ち駒を，盤を変更せず incremental に返す
-    /// (KH `Node::OrHandAfter` 相当)．`do_move` の hand 更新ロジックを忠実に再現する:
+    /// ．`do_move` と同じ結果になる:
     /// 手番側 (`self.turn`) のみが駒打ちで -1 / 駒取りで +1 し，相手側の持ち駒は不変．
     /// dfpn の子局面 seeding で per-child `do_move` を回避するための O(1) ヘルパ．
     #[inline]

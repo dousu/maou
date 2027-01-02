@@ -1,7 +1,8 @@
 [package]
 name = "maou_search"
-version = "0.33.0"
+version = "0.33.1"
 edition = "2021"
+license = "BSD-2-Clause"
 description = "MCTS-based single-position search engine for shogi (pure Rust, batched evaluation)"
 
 [lib]

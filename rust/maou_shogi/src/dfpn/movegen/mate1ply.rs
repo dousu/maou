@@ -173,7 +173,10 @@ impl DfPnSolver {
                 return Some(fm);
             }
         }
-        bitboard_mate
+        match bitboard_mate {
+            ControlFlow::Break(m) => Some(m),
+            ControlFlow::Continue(()) => None,
+        }
     }
 
     /// `MATE1PLY_VERIFY` 用の **soundness 専用**チェック: 1 手詰と申告した手は必ず真の 1 手詰

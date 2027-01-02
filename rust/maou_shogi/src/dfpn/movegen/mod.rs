@@ -4,8 +4,10 @@
 //! ここには探索ロジックを置かない (手生成・合法性判定のみ)．
 
 pub(crate) mod check_cache;
-pub(crate) mod delayed_move_list;
+pub(crate) mod deferral;
 pub(crate) mod mate1ply;
+
+use std::ops::ControlFlow;
 
 use arrayvec::ArrayVec;
 
@@ -818,253 +820,134 @@ impl DfPnSolver {
         out
     }
 
-    /// 1 手詰判定の **候補列挙部**．敵玉隣接 geometry から 1 手詰候補 (王手) を
-    /// 駒種順 (打ち = 飛/香/角/金/銀/桂, 移動 = 龍/飛/馬/角/香 → 金/銀/桂/歩) で
-    /// 直接構成する (full movegen 不要)．
-    ///
-    /// 列挙候補は [`Board::mate_move_in_1ply_maxdist`] (per-candidate mate 判定 + 開き
-    /// 王手の do_move fallback) でスキャンする ⇒ 返り値 = この順序での最初の 1 手詰．
-    /// 本列挙は遠方駒打ち詰み・両王手詰みを生成しない (隣接 geometry のみを対象とする)．
-    ///
-    /// **前提**: 攻め方が非王手 (`!checkers`)．逆王手局面 (攻め方自玉が王手) は呼び出し側
-    /// ([`super::solver::DfPnSolver::mate1ply`]) が full scan へ fallback する．
-    /// `board` は読むだけ (do_move しない)．
+    /// [`Self::for_each_mate_candidate`] の候補を一覧にする (照合用)．
     pub(super) fn generate_mate_candidates(&self, board: &Board) -> ArrayVec<Move, MAX_MOVES> {
         let mut out = ArrayVec::<Move, MAX_MOVES>::new();
-        self.for_each_mate_candidate(board, |m| {
+        let _ = self.for_each_mate_candidate(board, |m| {
             super::push_move(&mut out, m);
-            std::ops::ControlFlow::Continue(())
+            ControlFlow::Continue(())
         });
         out
     }
 
-    /// 敵玉隣接 geometry から 1 手詰候補手を駒種順で構成し，各候補を `emit` へ渡す (zero-collect)．
+    /// 1 手詰になりそうな王手を，見込みの高い順に `visit` へ渡す．`visit` が
+    /// [`ControlFlow::Break`] を返したら，そこで打ち切ってその値を返す．
     ///
-    /// `emit` が [`std::ops::ControlFlow::Break(m)`] を返した時点で `Some(m)` を返して列挙を
-    /// 打ち切る (look-ahead fused 経路の「最初の詰みで短絡」用)．最後まで列挙すれば `None`．
-    /// 候補の構成内容・**順序**は従来の [`Self::generate_mate_candidates`] と完全に同一
-    /// (= 返す詰み手が一致 → node 不変)．`generate_mate_candidates` はこの上の薄い収集ラッパ．
-    pub(super) fn for_each_mate_candidate<F>(&self, board: &Board, mut emit: F) -> Option<Move>
+    /// 1 手詰のほとんどは，玉に接するマス (桂は跳んで利くマス) へ駒を打つか動かす手なので，
+    /// それだけを挙げる．離れたところからの王手で詰む形は挙がらない．本当に詰むかどうかと，
+    /// 開き王手の扱いは呼び出し側が確かめる．挙げた中に王手でない手が混じることはある．
+    ///
+    /// 攻め方の玉に王手が掛かっていないことを前提にする．読む順は，離れて支え合いやすい
+    /// 大駒を先にし，同じ働きの手が複数あるときは持ち駒を使う方を先にする．やねうら王の
+    /// 1 手詰判定を参考にした．
+    pub(super) fn for_each_mate_candidate<F>(
+        &self,
+        board: &Board,
+        mut visit: F,
+    ) -> ControlFlow<Move>
     where
-        F: FnMut(Move) -> std::ops::ControlFlow<Move>,
+        F: FnMut(Move) -> ControlFlow<Move>,
     {
-        use std::ops::ControlFlow;
+        use PieceType::{
+            Bishop, Dragon, Gold, Horse, King, Knight, Lance, Pawn, ProKnight, ProLance, ProPawn,
+            ProSilver, Rook, Silver,
+        };
+        /// 盤上の駒を動かす候補の 1 組．
+        struct Movers {
+            pieces: Bitboard,
+            /// 動き方．
+            kind: PieceType,
+            /// 成らずに動く先と，成って動く先．
+            stay: Bitboard,
+            promote: Bitboard,
+        }
+
         let us = board.turn;
-        let them = us.opponent();
-        let king = board.king_square(them)?;
-        let usi = us.index();
-        let all_occ = board.all_occupied();
-        let empty = !all_occ;
-        let our_occ = board.occupied[usi];
-        let bb_move = !our_occ;
-
-        // 攻め方自玉の pin (盤上移動が自玉の王手放置にならないよう除外する; 駒打ちは非王手
-        // 前提ゆえ自玉を晒さず常に合法)．
-        let our_king = board.king_square(us);
-        let our_pinned = match our_king {
-            Some(k) => board.compute_pinned(us, k),
-            None => Bitboard::EMPTY,
+        let Some(king) = board.king_square(us.opponent()) else {
+            return ControlFlow::Continue(());
         };
-
-        // 敵玉の逆利き = 「その駒を置く / 動かすと敵玉に王手になる」マス集合．
-        let k_neighbors = attack::step_attacks(us, PieceType::King, king);
-        let gold_chk = attack::step_attacks(them, PieceType::Gold, king);
-        let silver_chk = attack::step_attacks(them, PieceType::Silver, king);
-        let knight_chk = attack::step_attacks(them, PieceType::Knight, king);
-        let pawn_chk = attack::step_attacks(them, PieceType::Pawn, king);
-
-        let hand = board.hand[usi];
-        let in_hand = |pt: PieceType| hand[pt.hand_index().unwrap()] > 0;
-        let can_promo =
-            |from: Square, to: Square| to.is_promotion_zone(us) || from.is_promotion_zone(us);
-
-        // 盤上移動候補を emit (自玉 pin 違反 = 自玉王手放置は除外; 駒種・取り駒は board から読む)．
-        // `emit` は &mut で受け取り (closure を捕獲しない) ので直接 emit と排他しない．
-        let push_bm =
-            |from: Square, to: Square, promote: bool, emit: &mut F| -> ControlFlow<Move> {
-                if let Some(ok) = our_king {
-                    if our_pinned.contains(from) && !attack::line_through(from, ok).contains(to) {
-                        return ControlFlow::Continue(());
-                    }
-                }
-                let captured_raw = board.squares[to.index()].0;
-                let raw_pt = board.squares[from.index()].piece_type().unwrap() as u8;
-                emit(Move::new_move(from, to, promote, captured_raw, raw_pt))
-            };
-
-        // 行き所のない駒の禁止段 (駒打ち)．
-        let last_rank = match us {
-            Color::Black => Bitboard::rank_mask(0),
-            Color::White => Bitboard::rank_mask(8),
+        let own = &board.piece_bb[us.index()];
+        let pieces = |kinds: &[PieceType]| {
+            kinds
+                .iter()
+                .fold(Bitboard::EMPTY, |acc, &pt| acc | own[pt as usize])
         };
-        let knight_forbidden = match us {
-            Color::Black => Bitboard::rank_mask(0) | Bitboard::rank_mask(1),
-            Color::White => Bitboard::rank_mask(7) | Bitboard::rank_mask(8),
+        // 駒 `pt` がそこにいれば玉に利くマスのうち，間を空けずに利くもの．
+        // (盤が埋まっていれば，飛び駒の利きも隣のマスで止まる．)
+        let touching = |pt| attack::piece_attacks(us.opponent(), pt, king, !Bitboard::EMPTY);
+
+        // 打つ手．歩を打って詰ますのは反則なので挙げない．
+        let vacant = !board.all_occupied();
+        for pt in [Rook, Lance, Bishop, Gold, Silver, Knight] {
+            let held = pt
+                .hand_index()
+                .is_some_and(|kind| board.hand[us.index()][kind] > 0);
+            if held {
+                for to in touching(pt) & vacant {
+                    visit(Move::new_drop(to, pt))?;
+                }
+            }
+        }
+
+        // 動かす手．大駒は，動いた後の利きが玉に届かなくても開き王手になりうるので，玉の
+        // 周り 8 マスすべてを行き先にする．香も同じ理由で，成って利くマスを両方に使う．
+        let (around, as_gold, none) = (touching(King), touching(Gold), Bitboard::EMPTY);
+        let movers = |kinds: &[PieceType], stay, promote| Movers {
+            pieces: pieces(kinds),
+            kind: kinds[0],
+            stay,
+            promote,
         };
+        let groups = [
+            movers(&[Dragon], around, none),
+            movers(&[Rook], around, around),
+            movers(&[Horse], around, none),
+            movers(&[Bishop], around, around),
+            movers(&[Lance], as_gold, as_gold),
+            movers(
+                &[Gold, ProPawn, ProLance, ProKnight, ProSilver],
+                as_gold,
+                none,
+            ),
+            movers(&[Silver], touching(Silver), as_gold),
+            movers(&[Knight], touching(Knight), as_gold),
+            // 歩は，と金を作る手より，突くだけの手を先にまとめて見る．
+            movers(&[Pawn], touching(Pawn), none),
+            movers(&[Pawn], none, as_gold),
+        ];
 
-        // ===== 1. 駒打ち (順: 飛 → 香 → 角 → 金 → 銀 → 桂; 歩打ち = 打ち歩詰め反則ゆえ除外) =====
-        // 飛打ち: 敵玉の上下左右 (rook step ∩ 8 近傍) の空マス．
-        if in_hand(PieceType::Rook) {
-            for to in attack::rook_attacks(king, Bitboard::EMPTY) & k_neighbors & empty {
-                if let ControlFlow::Break(m) = emit(Move::new_drop(to, PieceType::Rook)) {
-                    return Some(m);
+        let own_king = board.king_square(us);
+        let pinned = own_king.map_or(none, |k| board.compute_pinned(us, k));
+        let reachable = !board.occupied[us.index()];
+        for group in groups {
+            let kind = group.kind;
+            // 成って損の無い駒は，成れるなら必ず成る．
+            let always_promotes = matches!(kind, Rook | Bishop | Pawn);
+            for from in group.pieces {
+                let mut targets = attack::piece_attacks(us, kind, from, !vacant)
+                    & reachable
+                    & (group.stay | group.promote);
+                if let Some(k) = own_king.filter(|_| pinned.contains(from)) {
+                    targets &= attack::line_through(from, k); // 自玉への利きを通さない
                 }
-            }
-        }
-        // 香打ち: 敵玉の直下 (歩の逆利き) の空マス (最終段除く)．
-        if in_hand(PieceType::Lance) {
-            for to in pawn_chk & empty & !last_rank {
-                if let ControlFlow::Break(m) = emit(Move::new_drop(to, PieceType::Lance)) {
-                    return Some(m);
-                }
-            }
-        }
-        // 角打ち: 敵玉の斜め 4 近傍の空マス．
-        if in_hand(PieceType::Bishop) {
-            for to in attack::bishop_attacks(king, Bitboard::EMPTY) & k_neighbors & empty {
-                if let ControlFlow::Break(m) = emit(Move::new_drop(to, PieceType::Bishop)) {
-                    return Some(m);
-                }
-            }
-        }
-        // 金打ち: 敵玉の金の逆利きの空マス．
-        if in_hand(PieceType::Gold) {
-            for to in gold_chk & empty {
-                if let ControlFlow::Break(m) = emit(Move::new_drop(to, PieceType::Gold)) {
-                    return Some(m);
-                }
-            }
-        }
-        // 銀打ち: 敵玉の銀の逆利きの空マス．
-        if in_hand(PieceType::Silver) {
-            for to in silver_chk & empty {
-                if let ControlFlow::Break(m) = emit(Move::new_drop(to, PieceType::Silver)) {
-                    return Some(m);
-                }
-            }
-        }
-        // 桂打ち: 敵玉の桂の逆利きの空マス (最終 2 段除く)．
-        if in_hand(PieceType::Knight) {
-            for to in knight_chk & empty & !knight_forbidden {
-                if let ControlFlow::Break(m) = emit(Move::new_drop(to, PieceType::Knight)) {
-                    return Some(m);
-                }
-            }
-        }
-
-        // ===== 2. 移動による王手 (順: 龍 → 飛 → 馬 → 角 → 香 → 金 → 銀 → 桂 → 歩) =====
-        // 龍: 敵玉 8 近傍への移動 (成り無し)．
-        for from in board.piece_bb[usi][PieceType::Dragon as usize] {
-            for to in attack::dragon_attacks(us, from, all_occ) & bb_move & k_neighbors {
-                if let ControlFlow::Break(m) = push_bm(from, to, false, &mut emit) {
-                    return Some(m);
-                }
-            }
-        }
-        // 飛: 敵玉 8 近傍への移動 (敵陣絡みは成り)．
-        for from in board.piece_bb[usi][PieceType::Rook as usize] {
-            for to in attack::rook_attacks(from, all_occ) & bb_move & k_neighbors {
-                if let ControlFlow::Break(m) = push_bm(from, to, can_promo(from, to), &mut emit) {
-                    return Some(m);
-                }
-            }
-        }
-        // 馬: 敵玉 8 近傍への移動 (成り無し)．
-        for from in board.piece_bb[usi][PieceType::Horse as usize] {
-            for to in attack::horse_attacks(us, from, all_occ) & bb_move & k_neighbors {
-                if let ControlFlow::Break(m) = push_bm(from, to, false, &mut emit) {
-                    return Some(m);
-                }
-            }
-        }
-        // 角: 敵玉 8 近傍への移動 (敵陣絡みは成り)．
-        for from in board.piece_bb[usi][PieceType::Bishop as usize] {
-            for to in attack::bishop_attacks(from, all_occ) & bb_move & k_neighbors {
-                if let ControlFlow::Break(m) = push_bm(from, to, can_promo(from, to), &mut emit) {
-                    return Some(m);
-                }
-            }
-        }
-        // 香: 玉の金の逆利き範囲への移動 (成り = 金を優先, 次に不成 = 串刺し)．
-        for from in board.piece_bb[usi][PieceType::Lance as usize] {
-            for to in attack::lance_attacks(us, from, all_occ) & bb_move & gold_chk {
-                if can_promo(from, to) {
-                    if let ControlFlow::Break(m) = push_bm(from, to, true, &mut emit) {
-                        return Some(m);
-                    }
-                }
-                if !movegen::must_promote(us, PieceType::Lance, to) {
-                    if let ControlFlow::Break(m) = push_bm(from, to, false, &mut emit) {
-                        return Some(m);
+                for to in targets {
+                    let can_promote = from.is_promotion_zone(us) || to.is_promotion_zone(us);
+                    let promotes = group.promote.contains(to) && can_promote;
+                    let stays = group.stay.contains(to)
+                        && !(always_promotes && can_promote)
+                        && !movegen::must_promote(us, kind, to);
+                    // 香だけは，成る (横にも利く) 方を先に見る．
+                    for promote in [kind == Lance, kind != Lance] {
+                        if if promote { promotes } else { stays } {
+                            let captured = board.squares[to.index()].0;
+                            let moved = board.piece_at(from) & 0x0F;
+                            visit(Move::new_move(from, to, promote, captured, moved))?;
+                        }
                     }
                 }
             }
         }
-        // 金 (成金含む): 玉の金の逆利き範囲への移動 (成り無し)．
-        let golds = board.piece_bb[usi][PieceType::Gold as usize]
-            | board.piece_bb[usi][PieceType::ProPawn as usize]
-            | board.piece_bb[usi][PieceType::ProLance as usize]
-            | board.piece_bb[usi][PieceType::ProKnight as usize]
-            | board.piece_bb[usi][PieceType::ProSilver as usize];
-        for from in golds {
-            for to in attack::step_attacks(us, PieceType::Gold, from) & bb_move & gold_chk {
-                if let ControlFlow::Break(m) = push_bm(from, to, false, &mut emit) {
-                    return Some(m);
-                }
-            }
-        }
-        // 銀: 玉 8 近傍への移動 (各 to で不成を優先, 次に成 = 金)．
-        for from in board.piece_bb[usi][PieceType::Silver as usize] {
-            for to in attack::step_attacks(us, PieceType::Silver, from) & bb_move & k_neighbors {
-                if silver_chk.contains(to) {
-                    if let ControlFlow::Break(m) = push_bm(from, to, false, &mut emit) {
-                        return Some(m);
-                    }
-                }
-                if gold_chk.contains(to) && can_promo(from, to) {
-                    if let ControlFlow::Break(m) = push_bm(from, to, true, &mut emit) {
-                        return Some(m);
-                    }
-                }
-            }
-        }
-        // 桂: 桂の利き先への移動 (各 to で不成を優先, 次に成 = 金)．
-        for from in board.piece_bb[usi][PieceType::Knight as usize] {
-            for to in attack::step_attacks(us, PieceType::Knight, from) & bb_move {
-                if knight_chk.contains(to) {
-                    if let ControlFlow::Break(m) = push_bm(from, to, false, &mut emit) {
-                        return Some(m);
-                    }
-                }
-                if gold_chk.contains(to) && can_promo(from, to) {
-                    if let ControlFlow::Break(m) = push_bm(from, to, true, &mut emit) {
-                        return Some(m);
-                    }
-                }
-            }
-        }
-        // 歩 不成 (玉直下への前進, 敵陣でない)．
-        for from in board.piece_bb[usi][PieceType::Pawn as usize] {
-            for to in attack::step_attacks(us, PieceType::Pawn, from) & bb_move & pawn_chk {
-                if !to.is_promotion_zone(us) {
-                    if let ControlFlow::Break(m) = push_bm(from, to, false, &mut emit) {
-                        return Some(m);
-                    }
-                }
-            }
-        }
-        // 歩 成り (と金で王手)．
-        for from in board.piece_bb[usi][PieceType::Pawn as usize] {
-            for to in attack::step_attacks(us, PieceType::Pawn, from) & bb_move & gold_chk {
-                if to.is_promotion_zone(us) {
-                    if let ControlFlow::Break(m) = push_bm(from, to, true, &mut emit) {
-                        return Some(m);
-                    }
-                }
-            }
-        }
-
-        None
+        ControlFlow::Continue(())
     }
 
     /// 開き王手の元になりうる自駒を計算する．

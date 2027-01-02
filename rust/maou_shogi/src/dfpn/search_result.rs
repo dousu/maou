@@ -1,6 +1,6 @@
 //! 探索結果の値型．
 //!
-//! LocalExpansion / TT / 探索ループがやり取りする中核データ．探索結果を pn/dn,
+//! ノードの状態 ([`super::search`])，置換表，探索ループがやり取りする中核データ．探索結果を pn/dn,
 //! len (MateLen), amount, proof-hand などとともに 1 つの値型に保持する．
 //!
 //! ## 型
@@ -22,6 +22,9 @@ pub(super) type Hand = [u8; HAND_KINDS];
 
 /// pn/dn の上限値．`u64::MAX / 2 - 1`．和をとっても溢れない余地を残す．
 pub(super) const K_INFINITE_PN_DN: PnDn = u64::MAX / 2 - 1;
+
+/// 千日手でない結果が `repetition_start` に持つ値．実在する深さのどれよりも大きい．
+const NOT_REPETITION: Depth = Depth::MAX;
 
 /// 和が `K_INFINITE_PN_DN` を超えないよう clamp する．
 #[inline]
@@ -109,14 +112,7 @@ impl SearchResult {
         } else {
             (K_INFINITE_PN_DN, 0)
         };
-        Self::new_final_inner(
-            pn,
-            dn,
-            len,
-            amount,
-            super::mate_len::KDEPTH_MAX as Depth,
-            hand,
-        )
+        Self::new_final_inner(pn, dn, len, amount, NOT_REPETITION, hand)
     }
     /// 千日手．pn=INF, dn=0, rep_start を保持．
     pub(super) fn make_repetition(
@@ -228,88 +224,49 @@ impl SearchResult {
     pub(super) fn repetition_start(self) -> Depth {
         self.repetition_start
     }
-    /// 千日手結果か (dn==0 かつ rep_start が有効値)．
-    /// rep_start != KDEPTH_MAX を千日手とみなす (make_final は KDEPTH_MAX を入れる)．
+    /// 千日手による不詰か．
     #[inline]
     pub(super) fn is_repetition(self) -> bool {
-        self.dn == 0 && self.repetition_start != super::mate_len::KDEPTH_MAX as Depth
+        self.dn == 0 && self.repetition_start != NOT_REPETITION
     }
-}
 
-/// 閾値拡張 (TCA)．
-/// **非累積** max(th, val+1)．`is_final()` なら更新しない．
-#[inline]
-pub(super) fn extend_search_threshold(result: SearchResult, thpn: &mut PnDn, thdn: &mut PnDn) {
-    if !result.is_final() {
-        if result.pn() < K_INFINITE_PN_DN {
-            *thpn = (*thpn).max(result.pn() + 1);
-        }
-        if result.dn() < K_INFINITE_PN_DN {
-            *thdn = (*thdn).max(result.dn() + 1);
-        }
+    /// 子を「先に読みたい順」に並べるための鍵 (小さいほど先)．
+    ///
+    /// 比べるものは順に次のとおり．最後まで並んだ子は，呼び出し側が指し手の評価で分ける．
+    /// 1. φ，次に δ が小さい．
+    /// 2. 結論が出た子どうしでは，攻め方は早く終わる方，受け方は長引く方．詰みは手数，
+    ///    不詰は千日手で戻る先の深さ (ふつうの不詰は最も深い扱い) で測る．
+    /// 3. これまでに読んだ量が少ない．
+    #[inline]
+    pub(super) fn preference(self, or_node: bool) -> (PnDn, PnDn, i32, SearchAmount) {
+        let duration = if self.pn == 0 {
+            self.len.len() as i32
+        } else if self.dn == 0 {
+            self.repetition_start
+        } else {
+            0
+        };
+        let duration = if or_node { duration } else { -duration };
+        (
+            self.phi(or_node),
+            self.delta(or_node),
+            duration,
+            self.amount,
+        )
     }
-}
 
-/// 探索結果比較の (狭義) 半順序．
-/// φ → δ → (proven の Len) → (disproven の rep_start) → amount．最終 tie は
-/// move eval で破るが，それは LocalExpansion 側で行う．
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Ordering3 {
-    Less,
-    Greater,
-    Equivalent,
-}
-
-/// 探索結果の比較関数．
-pub(super) fn compare_results(or_node: bool, lhs: SearchResult, rhs: SearchResult) -> Ordering3 {
-    // 1. φ値 昇順
-    if lhs.phi(or_node) < rhs.phi(or_node) {
-        return Ordering3::Less;
-    } else if lhs.phi(or_node) > rhs.phi(or_node) {
-        return Ordering3::Greater;
-    }
-    // 2. δ値 昇順
-    if lhs.delta(or_node) < rhs.delta(or_node) {
-        return Ordering3::Less;
-    } else if lhs.delta(or_node) > rhs.delta(or_node) {
-        return Ordering3::Greater;
-    }
-    // 3. proven (pn==0): OR は短い詰み / AND は長い詰みを優先
-    if lhs.pn() == 0 {
-        if lhs.len() < rhs.len() {
-            return if or_node {
-                Ordering3::Less
-            } else {
-                Ordering3::Greater
-            };
-        } else if lhs.len() > rhs.len() {
-            return if or_node {
-                Ordering3::Greater
-            } else {
-                Ordering3::Less
-            };
+    /// この結果のノードを少なくとも 1 回は読み進められるように広げた閾値 `(pn, dn)` を返す．
+    ///
+    /// 結論が出ていれば広げない．広げ幅は現在値 + 1 で頭打ちなので，繰り返し呼んでも
+    /// 積み上がらない．
+    #[inline]
+    pub(super) fn widen_to_enter(self, (thpn, thdn): (PnDn, PnDn)) -> (PnDn, PnDn) {
+        if self.is_final() {
+            return (thpn, thdn);
         }
+        let just_above = |v: PnDn| if v < K_INFINITE_PN_DN { v + 1 } else { 0 };
+        (thpn.max(just_above(self.pn)), thdn.max(just_above(self.dn)))
     }
-    // 4. disproven (dn==0): rep_start 順 (OR=小さい順, AND=大きい順)
-    if lhs.dn() == 0 {
-        let l = lhs.repetition_start();
-        let r = rhs.repetition_start();
-        if l != r {
-            // !or_node ^ (l < r) なら Less
-            if (!or_node) ^ (l < r) {
-                return Ordering3::Less;
-            } else {
-                return Ordering3::Greater;
-            }
-        }
-    }
-    // 5. amount 昇順
-    if lhs.amount() < rhs.amount() {
-        return Ordering3::Less;
-    } else if lhs.amount() > rhs.amount() {
-        return Ordering3::Greater;
-    }
-    Ordering3::Equivalent
 }
 
 #[cfg(test)]
@@ -331,7 +288,7 @@ mod tests {
         let d = SearchResult::make_final(false, h0(), MateLen::from_len(5), 1);
         assert!(d.is_final());
         assert_eq!(d.dn(), 0);
-        assert!(!d.is_repetition()); // rep_start = KDEPTH_MAX => not repetition
+        assert!(!d.is_repetition()); // ふつうの不詰は千日手ではない
     }
 
     #[test]
@@ -359,38 +316,34 @@ mod tests {
     }
 
     #[test]
-    fn extend_threshold_non_cumulative() {
+    fn widen_reaches_just_above_current_values() {
         let u = SearchResult::make_unknown(5, 7, MateLen::from_len(10), 1, BitSet64::full());
-        let (mut thpn, mut thdn) = (1u64, 1u64);
-        extend_search_threshold(u, &mut thpn, &mut thdn);
-        assert_eq!(thpn, 6); // max(1, 5+1)
-        assert_eq!(thdn, 8); // max(1, 7+1)
-                             // final は更新しない
+        assert_eq!(u.widen_to_enter((1, 1)), (6, 8));
+        assert_eq!(u.widen_to_enter((6, 8)), (6, 8), "2 回目は広がらない");
+        assert_eq!(u.widen_to_enter((100, 1)), (100, 8));
         let f = SearchResult::make_final(true, h0(), MateLen::from_len(5), 1);
-        let (mut a, mut b) = (3u64, 3u64);
-        extend_search_threshold(f, &mut a, &mut b);
-        assert_eq!((a, b), (3, 3));
+        assert_eq!(f.widen_to_enter((3, 3)), (3, 3), "結論が出ていれば広げない");
     }
 
     #[test]
-    fn comparer_phi_then_delta() {
-        let len = MateLen::from_len(10);
-        let a = SearchResult::make_unknown(2, 9, len, 1, BitSet64::full()); // OR: phi=2
-        let b = SearchResult::make_unknown(3, 1, len, 1, BitSet64::full()); // OR: phi=3
-        assert_eq!(compare_results(true, a, b), Ordering3::Less); // a better (smaller pn)
-                                                                  // 同 phi なら delta (OR=dn) 昇順
-        let c = SearchResult::make_unknown(2, 5, len, 1, BitSet64::full());
-        let d = SearchResult::make_unknown(2, 9, len, 1, BitSet64::full());
-        assert_eq!(compare_results(true, c, d), Ordering3::Less);
+    fn preference_orders_by_phi_then_delta() {
+        let unknown =
+            |pn, dn| SearchResult::make_unknown(pn, dn, MateLen::from_len(10), 1, BitSet64::full());
+        assert!(unknown(2, 9).preference(true) < unknown(3, 1).preference(true));
+        assert!(unknown(2, 5).preference(true) < unknown(2, 9).preference(true));
+        assert!(unknown(9, 2).preference(false) < unknown(1, 3).preference(false));
     }
 
     #[test]
-    fn comparer_proven_len_or_vs_and() {
-        let short = SearchResult::make_final(true, h0(), MateLen::from_len(3), 1);
-        let long = SearchResult::make_final(true, h0(), MateLen::from_len(7), 1);
-        // OR: 短い詰みが Less (良い)
-        assert_eq!(compare_results(true, short, long), Ordering3::Less);
-        // AND: 長い詰みが Less (良い = 抵抗が長い)
-        assert_eq!(compare_results(false, short, long), Ordering3::Greater);
+    fn preference_shortens_wins_and_prolongs_losses() {
+        let mate = |plies| SearchResult::make_final(true, h0(), MateLen::from_len(plies), 1);
+        assert!(mate(3).preference(true) < mate(7).preference(true));
+        assert!(mate(7).preference(false) < mate(3).preference(false));
+        // 千日手どうしは戻る先で比べる．ふつうの不詰は最も深いところへ戻る扱い．
+        let back_to = |ply| SearchResult::make_repetition(h0(), MateLen::ZERO, 1, ply);
+        let refuted = SearchResult::make_final(false, h0(), MateLen::ZERO, 1);
+        assert!(back_to(1).preference(true) < back_to(4).preference(true));
+        assert!(back_to(4).preference(false) < back_to(1).preference(false));
+        assert!(refuted.preference(false) < back_to(4).preference(false));
     }
 }

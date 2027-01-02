@@ -1,7 +1,8 @@
 [package]
 name = "maou_io"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
+license = "BSD-2-Clause"
 
 [lib]
 name = "maou_io"

@@ -1750,7 +1750,7 @@ checksum = "e20f57f9918e5bd7bc58c22cdd70a6afc7375d4dd9683af5f2b34bd3d2bba619"
 
 [[package]]
 name = "maou_convert"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arrow",
  "encoding_rs",
@@ -1763,7 +1763,7 @@ dependencies = [
 
 [[package]]
 name = "maou_index"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "polars",
  "pyo3",
@@ -1774,7 +1774,7 @@ dependencies = [
 
 [[package]]
 name = "maou_io"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "arrow",
  "tempfile",
@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "maou_rust"
-version = "0.46.0"
+version = "0.46.1"
 dependencies = [
  "arrow",
  "arrow-pyarrow",
@@ -1800,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "maou_search"
-version = "0.33.0"
+version = "0.33.1"
 dependencies = [
  "maou_shogi",
  "ort",
@@ -1808,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "maou_shogi"
-version = "5.14.3"
+version = "5.14.4"
 dependencies = [
  "arrayvec",
  "rustc-hash",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "maou_usi"
-version = "0.29.2"
+version = "0.29.3"
 dependencies = [
  "maou_search",
  "maou_shogi",

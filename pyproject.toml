@@ -6,7 +6,8 @@ authors = [
     {name = "Your Name", email = "your.email@example.com"}
 ]
 readme = "README.md"
-license = {text = "GPL-3.0-only"}
+license = "BSD-2-Clause"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "click>=8.1.7",
@@ -189,7 +190,8 @@ update_changelog_on_bump = true
 major_version_zero = true
 
 [build-system]
-requires = ["maturin>=1.7,<2.0"]
+# 1.12 以上: project.license の SPDX 表記と license-files (PEP 639) を使うため
+requires = ["maturin>=1.12,<2.0"]
 build-backend = "maturin"
 
 [tool.pytest.ini_options]

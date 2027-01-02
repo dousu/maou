@@ -1,29 +1,33 @@
-//! 探索ノード展開の core (δ/閾値/選択) 部分．
+//! 展開したノード 1 つ分の状態 ([`ExpandedNode`])．
 //!
-//! 毎 sort/resort 後に正確な δ を再計算する (stale-sum 近道なし)．
+//! 子の結果を良い順に並べておき，そこから次のものを求める．
+//! - どの子を次に読むか (先頭の子)．
+//! - このノードの pn/dn．手番側から見た値で扱うと攻め方と玉方で式が揃うので，攻め方の
+//!   ノードでは φ=pn, δ=dn，玉方のノードでは φ=dn, δ=pn と読み替える (df-pn の標準的な
+//!   書き方)．φ は先頭の子の値，δ は子の値をまとめたものになる．
+//! - 先頭の子をどこまで読んだら戻るか (閾値)．
 //!
-//! ## 本ファイルの範囲
-//! - 構築済み `results/idx/sum_mask/move_evals` 上で動く δ/閾値/選択ロジック:
-//!   pn/dn/φ/δ・front 閾値・δ 再計算・front/back/excluded-back resort・best child 更新．
-//!   これらは movegen/TT に依存せず単体テスト可能．
-//! - 構築 (movegen/TT LookUp/DML 配線/1 手詰) と win/lose result (proof/disproof hand) は
-//!   movegen/TT 依存側で接続する．
+//! δ のまとめ方は，基本は和である．ただし，互いに独立とみなせない子 (合流する子や，よく似た
+//! 子) を和で数えると難しさを重ねて数えてしまうので，そうした子どうしは最大値でまとめる．
+//! この和と最大値の使い分けと，まだ候補に入れていない手を δ に少しだけ上乗せする工夫は，
+//! KomoringHeights を参考にした．
+//!
+//! 指し手の生成や置換表を引く処理は持たない (呼び出し側の [`super`] が行う)．
 
+use crate::bitboard::Bitboard;
 use crate::board::Board;
-use crate::dfpn::mate_len::{MateLen, MINUS1_MATE_LEN};
+use crate::dfpn::mate_len::MateLen;
+use crate::dfpn::movegen::deferral::NO_CHAIN;
+use crate::dfpn::proof_hand;
 use crate::dfpn::search_result::{
-    clamp_pn_dn, compare_results, BitSet64, Depth, Hand, Ordering3, PnDn, SearchAmount,
-    SearchResult, K_INFINITE_PN_DN,
+    clamp_pn_dn, BitSet64, Depth, Hand, PnDn, SearchAmount, SearchResult, K_INFINITE_PN_DN,
 };
 use crate::dfpn::tt::TtContext;
 use crate::moves::Move;
-use std::cmp::Ordering;
 
-/// δ がこの値以上の子は max 集約へ落とす閾値 (= kInfinitePnDn / 1024)．
-const K_FORCE_SUM_PN_DN: PnDn = K_INFINITE_PN_DN / 1024;
-
-/// 親子間 pn/dn 差がこれを超えたら二重カウントでないとみなす閾値 (= 3 * pn/dn unit(2))．
-pub(super) const K_ANCESTOR_SEARCH_THRESHOLD: PnDn = 6;
+/// δ がこの値以上の子は，和ではなく最大値でまとめる．大きな値どうしを足して無限大へ
+/// 届かせないため (1 局面の合法手は 593 手までなので，これ未満の和は届かない)．
+pub(super) const TOO_LARGE_TO_SUM: PnDn = K_INFINITE_PN_DN / 1024;
 
 /// `HAND` 計装: 指定 sfen prefix のノードの final hand (proof/disproof) を dump (診断専用)．
 fn dump_hand(board: &Board, proven: bool, hand: &[u8; crate::types::HAND_KINDS]) {
@@ -60,697 +64,535 @@ fn dump_hand_child(board: &Board, m: Move, hand: &[u8; crate::types::HAND_KINDS]
     }
 }
 
-/// 二重カウントの分岐元の辺．
-#[derive(Clone, Copy)]
-pub(super) struct BranchRootEdge {
-    /// 分岐元局面の (board_key, hand)．
-    pub(super) branch_root: (u64, Hand),
-    /// 分岐元の子 (合流路を遡った直前) の (board_key, hand)．
-    pub(super) child: (u64, Hand),
-    /// 分岐元が OR node なら true．
-    pub(super) branch_root_is_or_node: bool,
+/// 1 ノードの子の一覧．どの列も，同じ添字が同じ子を指す (`order` を除く)．
+#[derive(Default)]
+pub(crate) struct Children {
+    pub(super) moves: Vec<Move>,
+    /// 指し手の見込み．探索の結果が同点の子を並べるのに使う．
+    pub(super) evals: Vec<i32>,
+    /// 子の局面の，置換表での引き方．
+    pub(super) contexts: Vec<TtContext>,
+    pub(super) results: Vec<SearchResult>,
+    /// 後回しの列の番号 ([`crate::dfpn::movegen::deferral`])．
+    pub(super) chains: Vec<u8>,
+    /// 候補に入っている子の添字．[`ExpandedNode`] が良い順に保つ．
+    pub(super) order: Vec<u32>,
 }
 
-/// 探索ノード展開の core．
-pub(crate) struct LocalExpansion {
+impl Children {
+    /// 確保した領域を残したまま空にする．
+    pub(super) fn clear(&mut self) {
+        self.moves.clear();
+        self.evals.clear();
+        self.contexts.clear();
+        self.results.clear();
+        self.chains.clear();
+        self.order.clear();
+    }
+
+    /// 子を良い順に並べる鍵 (小さいほど先)．
+    #[inline]
+    fn rank(&self, child: u32, or_node: bool) -> ((PnDn, PnDn, i32, SearchAmount), i32) {
+        let child = child as usize;
+        (self.results[child].preference(or_node), self.evals[child])
+    }
+}
+
+/// 展開したノード．
+pub(crate) struct ExpandedNode {
     or_node: bool,
+    /// このノードで使える残り手数．
     len: MateLen,
-    /// 合法手．δ math では不使用 (best move と deferred 数のみ)．
-    moves: Vec<Move>,
-    /// 各手の brief evaluation．comparer の最終 tie-break．
-    move_evals: Vec<i32>,
-    /// 各手の TT query 文脈．親が子結果を TT へ書く際に使う．
-    queries: Vec<TtContext>,
-    /// 各手の現在の探索結果 (raw index 添字)．
-    results: Vec<SearchResult>,
-    /// 「良さげ順」に並べた raw index スタック．deferred 手は含まない．
-    idx: Vec<u32>,
-    /// idx 先頭の証明済 (φ=0) 手の個数．
-    excluded_moves: usize,
-    /// δ を和で計上する子の集合．
+    /// 盤面の鍵と攻め方の持ち駒．
+    key_hand: (u64, Hand),
+    children: Children,
+    /// δ を和でまとめる子 (それ以外は最大値でまとめる)．
     sum_mask: BitSet64,
-    sum_delta_except_best: PnDn,
-    max_delta_except_best: PnDn,
-    /// 古い (浅い) 子の結果を使ったか．TCA 判定用．
-    does_have_old_child: bool,
-    /// DML next chain (raw index → 次に復活すべき手, -1=無し)．
-    dml_next: Vec<i32>,
-    /// MultiPv (1 以上)．
-    multi_pv: u32,
-    /// 本ノードの (position_key, attacker_hand)．二重カウント除去で
-    /// 分岐元一致判定に使う．`set_key_hand_pair` で構築後に設定する (未設定は (0, 空))．
-    key_hand_pair: (u64, Hand),
-    /// AND node の透過中合いマス集合 (build 時設定; 未設定/OR node は空)．AND-proven の
-    /// mate_len 集計でこれらへの合駒 drop 子を無駄合いとして手数から除外する (child.len().sub(2))．
-    chain_sqs: crate::bitboard::Bitboard,
+    /// 先頭以外の候補のうち，和でまとめる子の δ の合計．
+    rest_sum: PnDn,
+    /// 先頭以外の候補のうち，最大値でまとめる子の δ の最大．
+    rest_max: PnDn,
+    /// 今より浅いところで書かれた記録を使った子があるか．
+    has_stale_child: bool,
+    /// 取り返されるだけで手数を稼ぐ合駒のマス (玉方のノードだけ)．
+    free_interpositions: Bitboard,
 }
 
-impl LocalExpansion {
-    /// 構築済みパーツから core を組み立てる (末尾で sort + δ 再計算)．
-    /// movegen/TT 側の本構築または単体テストから呼ぶ．`idx` は deferred を除いた raw index 列．
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn from_parts(
+impl ExpandedNode {
+    /// 子の一覧からノードを作る．`children.order` は候補に入れる子 (順不同でよい)．
+    pub(super) fn new(
         or_node: bool,
         len: MateLen,
-        moves: Vec<Move>,
-        move_evals: Vec<i32>,
-        queries: Vec<TtContext>,
-        results: Vec<SearchResult>,
-        idx: Vec<u32>,
+        key_hand: (u64, Hand),
+        mut children: Children,
         sum_mask: BitSet64,
-        does_have_old_child: bool,
-        dml_next: Vec<i32>,
-        multi_pv: u32,
+        has_stale_child: bool,
+        free_interpositions: Bitboard,
     ) -> Self {
-        let mut e = LocalExpansion {
+        debug_assert!(!children.order.is_empty(), "候補の無いノードは作らない");
+        // 鍵まで同じ子は，手の並び順を保つ．
+        let mut order = std::mem::take(&mut children.order);
+        order.sort_by_key(|&child| children.rank(child, or_node));
+        children.order = order;
+        let mut node = ExpandedNode {
             or_node,
             len,
-            moves,
-            move_evals,
-            queries,
-            results,
-            idx,
-            excluded_moves: 0,
+            key_hand,
+            children,
             sum_mask,
-            sum_delta_except_best: 0,
-            max_delta_except_best: 0,
-            does_have_old_child,
-            dml_next,
-            multi_pv: multi_pv.max(1),
-            key_hand_pair: (0, [0u8; crate::types::HAND_KINDS]),
-            chain_sqs: crate::bitboard::Bitboard::EMPTY,
+            rest_sum: 0,
+            rest_max: 0,
+            has_stale_child,
+            free_interpositions,
         };
-        // 構築時点で既に φ=0 の手があれば excluded_moves を進める．
-        for k in 0..e.idx.len() {
-            let raw = e.idx[k] as usize;
-            if e.results[raw].phi(or_node) == 0 {
-                if e.excluded_moves >= (e.multi_pv as usize).saturating_sub(1) {
-                    break;
-                }
-                e.excluded_moves += 1;
-            }
-        }
-        e.sort_idx();
-        e.recalc_delta();
-        e
+        node.tally_rest();
+        node
     }
 
-    /// 所有する 6 本の Vec を取り出して返す (node pop 時に buffer pool へ返却するため)．
-    /// `self` を消費する (残りのフィールドは drop される)．順序は `from_parts` の引数順に対応:
-    /// `(moves, move_evals, queries, results, idx, dml_next)`．
-    #[allow(clippy::type_complexity)]
-    pub(super) fn into_buffers(
-        self,
-    ) -> (
-        Vec<Move>,
-        Vec<i32>,
-        Vec<TtContext>,
-        Vec<SearchResult>,
-        Vec<u32>,
-        Vec<i32>,
-    ) {
-        (
-            self.moves,
-            self.move_evals,
-            self.queries,
-            self.results,
-            self.idx,
-            self.dml_next,
-        )
+    /// 子の一覧を取り出す (領域を使い回すため)．
+    pub(super) fn into_children(self) -> Children {
+        self.children
     }
 
-    // ---- comparer (SearchResult 比較 → 同点なら move eval) ----
-    #[inline]
-    fn compare_idx(&self, i: u32, j: u32) -> Ordering {
-        match compare_results(
-            self.or_node,
-            self.results[i as usize],
-            self.results[j as usize],
-        ) {
-            Ordering3::Less => Ordering::Less,
-            Ordering3::Greater => Ordering::Greater,
-            Ordering3::Equivalent => self.move_evals[i as usize].cmp(&self.move_evals[j as usize]),
-        }
-    }
-    /// idx 全体を comparer で sort する (stable sort; 完全同点 tie は movegen 順を保つ)．
-    fn sort_idx(&mut self) {
-        let mut idx = std::mem::take(&mut self.idx);
-        idx.sort_by(|&a, &b| self.compare_idx(a, b));
-        self.idx = idx;
-    }
-
-    // ---- accessors ----
-    #[inline]
-    pub(super) fn empty(&self) -> bool {
-        self.idx.is_empty()
-    }
-    /// 現時点の最善手．non-final 前提．
-    #[inline]
-    pub(super) fn best_move(&self) -> Move {
-        self.moves[self.idx[self.excluded_moves] as usize]
-    }
-    /// 現 best の raw index (= idx[excluded_moves])．親が子 query/結果を引く際に使う．
-    #[inline]
-    pub(super) fn front_raw(&self) -> usize {
-        self.idx[self.excluded_moves] as usize
-    }
-    /// raw index の TT query 文脈．
-    #[inline]
-    pub(super) fn query_at(&self, raw: usize) -> TtContext {
-        self.queries[raw]
-    }
-    /// 現 best 子の seed/結果 (first-visit 時の初期値)．
-    #[inline]
-    pub(super) fn front_result(&self) -> SearchResult {
-        self.results[self.idx[self.excluded_moves] as usize]
-    }
-    #[inline]
-    pub(super) fn does_have_old_child(&self) -> bool {
-        self.does_have_old_child
-    }
-    #[inline]
-    pub(super) fn front_is_first_visit(&self) -> bool {
-        self.front_result().is_first_visit()
-    }
-    #[inline]
-    pub(super) fn front_sum_mask(&self) -> BitSet64 {
-        self.front_result().sum_mask()
-    }
-    /// 透過中合いマス集合を設定する (build 後に呼ぶ; AND-proven mate_len 集計で使用)．
-    #[inline]
-    pub(super) fn set_chain_sqs(&mut self, chain_sqs: crate::bitboard::Bitboard) {
-        self.chain_sqs = chain_sqs;
-    }
-
-    /// 本ノードの (board_key, hand) を設定する．build 後に呼ぶ．
-    #[inline]
-    pub(super) fn set_key_hand_pair(&mut self, kh: (u64, Hand)) {
-        self.key_hand_pair = kh;
-    }
-    /// 本ノードの (board_key, hand)．
-    #[inline]
-    pub(super) fn key_hand_pair(&self) -> (u64, Hand) {
-        self.key_hand_pair
-    }
-    /// 現 best の δ．二重カウント除去の ancestor 判定用．
-    #[inline]
-    pub(super) fn front_delta(&self) -> PnDn {
-        self.front_result().delta(self.or_node)
-    }
-    #[inline]
     pub(super) fn is_or_node(&self) -> bool {
         self.or_node
     }
+    pub(super) fn key_hand(&self) -> (u64, Hand) {
+        self.key_hand
+    }
+    pub(super) fn has_stale_child(&self) -> bool {
+        self.has_stale_child
+    }
 
-    /// 本ノードが二重カウントの分岐元 (`edge.branch_root`) なら，合流していた子を
-    /// sum→max 集約へ落として δ を再計算する．
-    /// 戻り値 = 本ノードが分岐元だったか (= ancestor walk を打ち切るべきか)．
-    pub(super) fn resolve_double_count_if_branch_root(&mut self, edge: BranchRootEdge) -> bool {
-        if edge.branch_root != self.key_hand_pair {
-            return false;
+    // ---- 先頭の子 (次に読む子) ----
+    #[inline]
+    fn front(&self) -> usize {
+        self.children.order[0] as usize
+    }
+    #[inline]
+    pub(super) fn front_move(&self) -> Move {
+        self.children.moves[self.front()]
+    }
+    #[inline]
+    pub(super) fn front_context(&self) -> TtContext {
+        self.children.contexts[self.front()]
+    }
+    #[inline]
+    pub(super) fn front_result(&self) -> SearchResult {
+        self.children.results[self.front()]
+    }
+
+    /// 先頭の子へ渡す残り手数．
+    #[inline]
+    pub(super) fn front_len(&self) -> MateLen {
+        super::child_len(&self.free_interpositions, self.front_move(), self.len)
+    }
+
+    // ---- φ と δ ----
+    #[inline]
+    fn phi(&self) -> PnDn {
+        self.front_result().phi(self.or_node)
+    }
+
+    /// 後回しにしている手の分の δ．8 手につき 1，1 手でもあれば最低 1．
+    ///
+    /// まだ読んでいない手が残っていることを δ に表し，読んだ子がすべて片付いただけで
+    /// 結論を出さないようにする．
+    #[inline]
+    fn deferred_delta(&self) -> PnDn {
+        // 結論の出ている子は列の途中で候補へ二重に入ることがあるので，差は負になりうる．
+        match self
+            .children
+            .moves
+            .len()
+            .saturating_sub(self.children.order.len())
+        {
+            0 => 0,
+            waiting => (waiting as PnDn / 8).max(1),
         }
-        // best の sum bit を落とす (get_delta が live 反映)．
-        if let Some(&front) = self.idx.first() {
+    }
+
+    fn delta(&self) -> PnDn {
+        let front = self.front();
+        let front_delta = self.children.results[front].delta(self.or_node);
+        let (sum, max) = if self.sum_mask.test(front) {
+            (self.rest_sum.saturating_add(front_delta), self.rest_max)
+        } else {
+            (self.rest_sum, self.rest_max.max(front_delta))
+        };
+        clamp_pn_dn(
+            sum.saturating_add(self.deferred_delta())
+                .saturating_add(max),
+        )
+    }
+
+    /// (φ, δ) を (pn, dn) へ，またはその逆へ読み替える．
+    #[inline]
+    fn swap_for_side(&self, (a, b): (PnDn, PnDn)) -> (PnDn, PnDn) {
+        if self.or_node {
+            (a, b)
+        } else {
+            (b, a)
+        }
+    }
+
+    /// 先頭以外の候補の δ を数え直す．
+    fn tally_rest(&mut self) {
+        let (mut sum, mut max): (PnDn, PnDn) = (0, 0);
+        for &child in &self.children.order[1..] {
+            let child = child as usize;
+            let delta = self.children.results[child].delta(self.or_node);
+            if self.sum_mask.test(child) {
+                sum = sum.saturating_add(delta);
+            } else {
+                max = max.max(delta);
+            }
+        }
+        (self.rest_sum, self.rest_max) = (clamp_pn_dn(sum), max);
+    }
+
+    /// 先頭の子を読むときの閾値 `(pn, dn)`．どちらかに達したら戻ってくる．
+    ///
+    /// - φ は，2 番目の子より悪くなったら戻る．ちょうど追い越した時点で戻ると，似た値の
+    ///   子の間を行き来して同じところを読み直すので，2 番目の値の 1/8 だけ余分に読ませる
+    ///   (df-pn の 1+ε 法)．
+    /// - δ は，このノードの δ が閾値に達したら戻る．他の子の分を引いた残りを渡す．
+    ///
+    /// 閾値は読む順を変えるだけで，結論の正しさには影響しない．
+    pub(super) fn front_thresholds(&self, thresholds: (PnDn, PnDn)) -> (PnDn, PnDn) {
+        let (th_phi, th_delta) = self.swap_for_side(thresholds);
+
+        let runner_up = match self.children.order.get(1) {
+            Some(&child) => self.children.results[child as usize].phi(self.or_node),
+            None => K_INFINITE_PN_DN,
+        };
+        let overtaken = clamp_pn_dn(runner_up.saturating_add(runner_up / 8 + 1));
+
+        // 先頭が和の側なら，最大値の側の分も必ず上乗せされる．最大値の側なら，その中で
+        // 一番になるまでは δ を動かさない．
+        let mut others = self.rest_sum.saturating_add(self.deferred_delta());
+        if self.sum_mask.test(self.front()) {
+            others = others.saturating_add(self.rest_max);
+        }
+        self.swap_for_side((
+            th_phi.min(overtaken),
+            clamp_pn_dn(th_delta.saturating_sub(others)),
+        ))
+    }
+
+    // ---- 子の結果の反映 ----
+
+    /// 先頭の子を読んだ結果を反映し，並びと集計を更新する．
+    pub(super) fn record_front(&mut self, result: SearchResult) {
+        let or_node = self.or_node;
+        let front = self.children.order[0];
+        self.children.results[front as usize] = result;
+        if !result.is_final() && result.delta(or_node) >= TOO_LARGE_TO_SUM {
             self.sum_mask.reset(front as usize);
         }
-        for k in (self.excluded_moves + 1)..self.idx.len() {
-            let i_raw = self.idx[k] as usize;
-            if self.queries[i_raw].board_key_hand() == edge.child {
-                if self.sum_mask.test(i_raw) {
-                    self.sum_mask.reset(i_raw);
-                    self.recalc_delta();
-                }
+        if result.phi(or_node) == 0 {
+            return; // この子がこのノードの結論になるので，並べ直す必要が無い．
+        }
+
+        // 先頭を，新しい結果に見合う位置まで下げる．
+        let place = self.position_for(front, 1);
+        self.children.order.copy_within(1..place, 0);
+        self.children.order[place - 1] = front;
+
+        if result.is_final() {
+            self.admit_waiting_after(front as usize);
+        }
+        self.tally_rest();
+    }
+
+    /// 並び `order[from..]` の中で `child` を入れるべき位置 (同点なら前)．
+    fn position_for(&self, child: u32, from: usize) -> usize {
+        let key = self.children.rank(child, self.or_node);
+        let ahead = |&other: &u32| self.children.rank(other, self.or_node) < key;
+        from + self.children.order[from..].partition_point(ahead)
+    }
+
+    /// 子 `settled` の結論が出たので，同じ列で待っている手を候補に入れる．
+    ///
+    /// 列の次の手にもすでに結論が出ていることがあるので，まだ読む必要のある手が 1 つ
+    /// 入るまで続ける．
+    fn admit_waiting_after(&mut self, settled: usize) {
+        let chain = self.children.chains[settled];
+        if chain == NO_CHAIN {
+            return;
+        }
+        for child in settled + 1..self.children.moves.len() {
+            if self.children.chains[child] != chain {
+                continue;
+            }
+            let place = self.position_for(child as u32, 0);
+            self.children.order.insert(place, child as u32);
+            if self.children.results[child].delta(self.or_node) > 0 {
                 break;
             }
         }
-        true
     }
 
-    /// 分岐元と node 種別が異なれば続行 (false)．同種別で δ が best 子より閾値超に大きければ
-    /// 二重カウントの影響は小さく打ち切る．
-    pub(super) fn should_stop_ancestor_search(&self, branch_root_is_or_node: bool) -> bool {
-        if self.or_node != branch_root_is_or_node {
-            return false;
+    // ---- 合流の補正 ([`super::double_count`]) ----
+
+    /// このノードで先頭の子と子 `other` が分かれた後，その先で合流すると分かったので，両方の
+    /// δ を和から最大値の側へ移す．
+    pub(super) fn merge_front_with(&mut self, other: (u64, Hand)) {
+        self.sum_mask.reset(self.front());
+        let merged = self.children.order[1..]
+            .iter()
+            .map(|&child| child as usize)
+            .find(|&child| self.children.contexts[child].board_key_hand() == other);
+        if let Some(merged) = merged {
+            self.sum_mask.reset(merged);
+            self.tally_rest();
         }
-        let delta_diff = self.get_delta().saturating_sub(self.front_delta());
-        delta_diff > K_ANCESTOR_SEARCH_THRESHOLD
     }
 
-    // ---- pn/dn ----
-    /// φ値．
-    fn get_phi(&self) -> PnDn {
-        let front_phi = if self.excluded_moves < self.idx.len() {
-            self.front_result().phi(self.or_node)
+    /// δ のうち，先頭の子以外から来ている分．
+    pub(super) fn delta_besides_front(&self) -> PnDn {
+        self.delta()
+            .saturating_sub(self.front_result().delta(self.or_node))
+    }
+
+    // ---- このノードの結果 ----
+
+    /// 子の結果をまとめた，このノードの結果．`board` はこのノードの局面，`depth` はその深さ．
+    pub(super) fn result(&self, board: &Board, depth: Depth) -> SearchResult {
+        let (phi, delta) = (self.phi(), self.delta());
+        if phi != 0 && delta != 0 {
+            let (pn, dn) = self.swap_for_side((phi, delta));
+            let amount = self.amount_with(self.front_result().amount());
+            return SearchResult::make_unknown(pn, dn, self.len, amount, self.sum_mask);
+        }
+        // 結論が出た．先頭の子が，自分より浅い局面へ戻る千日手なら，この結論もその経路に
+        // 限ったものなので，千日手のまま親へ渡す．局面の結論として記録してしまうと，
+        // 千日手にならない経路でも不詰と読むことになる．
+        let front = self.front_result();
+        if front.is_repetition() && front.repetition_start() < depth {
+            let attacker_hand = self.key_hand.1;
+            return SearchResult::make_repetition(
+                attacker_hand,
+                front.len().longer_by(1),
+                self.amount_with(front.amount()),
+                front.repetition_start(),
+            );
+        }
+        if phi == 0 {
+            self.result_by_best_child(board)
         } else {
-            K_INFINITE_PN_DN
+            self.result_by_all_children(board)
+        }
+    }
+
+    /// 子を読んだ量 `amount` に，ほかの子を調べた手間を足す．
+    fn amount_with(&self, amount: SearchAmount) -> SearchAmount {
+        amount.saturating_add(self.children.moves.len() as SearchAmount - 1)
+    }
+
+    /// 手番側に良い手が 1 つ見つかったときの結論 (攻め方なら詰み，玉方なら不詰)．
+    fn result_by_best_child(&self, board: &Board) -> SearchResult {
+        let (best, outcome) = (self.front_move(), self.front_result());
+        let hand = if self.or_node {
+            proof_hand::hand_before(board, best, outcome.hand())
+        } else {
+            proof_hand::refutation_hand_by_escape(board, best, outcome.hand())
         };
-        if front_phi >= K_INFINITE_PN_DN && self.excluded_moves > 0 {
-            return 0;
-        }
-        front_phi
-    }
-    /// δ値．**後回し手の deferred penalty 込み**．
-    fn get_delta(&self) -> PnDn {
-        if self.idx.is_empty() {
-            return 0;
-        }
-        let best_raw = self.idx[self.excluded_moves] as usize;
-        let best_delta = self.results[best_raw].delta(self.or_node);
-        let mut sum_delta = self.sum_delta_except_best;
-        let mut max_delta = self.max_delta_except_best;
-        if self.sum_mask.test(best_raw) {
-            sum_delta = clamp_pn_dn(sum_delta + best_delta);
-        } else {
-            max_delta = max_delta.max(best_delta);
-        }
-        // 後回し手 1 つにつき 1/8 点減点 (小数切捨, 但し 1 を下回るなら 1)．
-        if self.moves.len() > self.idx.len() {
-            let penalty = ((self.moves.len() - self.idx.len()) / 8).max(1) as PnDn;
-            sum_delta = clamp_pn_dn(sum_delta + penalty);
-        }
-        let raw_delta = clamp_pn_dn(sum_delta + max_delta);
-        if self.excluded_moves > 0 && raw_delta == 0 {
-            return K_INFINITE_PN_DN;
-        }
-        raw_delta
-    }
-    #[inline]
-    fn get_pn(&self) -> PnDn {
-        if self.or_node {
-            self.get_phi()
-        } else {
-            self.get_delta()
-        }
-    }
-    #[inline]
-    fn get_dn(&self) -> PnDn {
-        if self.or_node {
-            self.get_delta()
-        } else {
-            self.get_phi()
-        }
-    }
-
-    /// 現局面の unknown 結果．proven/disproven は hand を要するため別途扱う．
-    pub(super) fn current_result_unknown(&self) -> SearchResult {
-        let amount = self
-            .front_result()
-            .amount()
-            .saturating_add(self.moves.len() as SearchAmount - 1);
-        SearchResult::make_unknown(
-            self.get_pn(),
-            self.get_dn(),
-            self.len,
-            amount,
-            self.sum_mask,
+        dump_hand(board, self.or_node, &hand);
+        SearchResult::make_final(
+            self.or_node,
+            hand,
+            outcome.len().longer_by(1),
+            self.amount_with(outcome.amount()),
         )
     }
-    /// 現局面の探索結果．win/lose/unknown を判定し hand/len を付ける．
-    ///
-    /// proof/disproof hand は hand-set 極小化 (`before_hand` / `ProofHandSet` /
-    /// `DisproofHandSet`) で計算し，cross-hand TT の再利用を効かせる．
-    /// `board` は現局面 (do_move 前の親局面)．
-    pub(super) fn current_result(&self, board: &Board, depth: Depth) -> SearchResult {
-        let attacker = if self.or_node {
-            board.turn
-        } else {
-            board.turn.opponent()
+
+    /// 手番側のどの手もうまくいかないときの結論 (攻め方なら不詰，玉方なら詰み)．
+    fn result_by_all_children(&self, board: &Board) -> SearchResult {
+        let candidates = || {
+            self.children.order.iter().map(|&child| {
+                let child = child as usize;
+                (self.children.moves[child], self.children.results[child])
+            })
         };
-        let attacker_hand = board.hand[attacker.index()];
-        if self.get_phi() == 0 {
-            // 手番 win: OR=詰み proven / AND=逃れ disproven．
-            // 「最も良い手」は excluded に関係なく idx[0]．
-            let front = self.results[self.idx[0] as usize];
-            let mate_len = front.len().add(1);
-            let amount = front
-                .amount()
-                .saturating_add(self.moves.len().max(1) as SearchAmount - 1);
-            // win の hand: OR=before_hand(best, child 証明駒) / AND=child 反証駒 + 駒打ち補正．
-            let hand = {
-                let best_move = self.moves[self.idx[0] as usize];
-                if self.or_node {
-                    crate::dfpn::proof_hand::before_hand(board, best_move, front.hand())
-                } else {
-                    crate::dfpn::proof_hand::and_node_escape_disproof(
-                        board,
-                        best_move,
-                        front.hand(),
-                        attacker,
-                    )
-                }
-            };
-            // AND-case (逃れ disproven): best 逃れ子が千日手なら repetition で返す．
-            // これを欠くと path 依存の千日手を position-keyed な通常 disproof として TT へ書き，
-            // 別 path で過剰適用してしまう．
-            if !self.or_node && front.is_repetition() && front.repetition_start() < depth {
-                return SearchResult::make_repetition(
-                    attacker_hand,
-                    mate_len,
-                    amount,
-                    front.repetition_start(),
-                );
-            }
-            dump_hand(board, self.or_node, &hand);
-            SearchResult::make_final(self.or_node, hand, mate_len, amount)
-        } else if self.get_delta() == 0 {
-            // 手番 lose: OR=不詰 disproven / AND=詰み proven．
-            // 千日手: 先頭子が repetition (rep_start < depth) なら伝播する (GHI soundness)．
-            let front = self.results[self.idx[0] as usize];
-            if front.is_repetition() && front.repetition_start() < depth {
-                let mate_len = front.len().add(1);
-                let amount = front
-                    .amount()
-                    .saturating_add(self.moves.len().max(1) as SearchAmount - 1);
-                // 千日手は full attacker hand で返す．
-                return SearchResult::make_repetition(
-                    attacker_hand,
-                    mate_len,
-                    amount,
-                    front.repetition_start(),
-                );
-            }
-            // mate_len: OR=min(len, 最短子 len) / AND=最長子 len，+1．amount=max 子 amount + (子数-1)．
-            // OR は `mate_len = len` 起点で min を取る (len cap を効かせ disproven_len の過大化を防ぎ，
-            // len-aware cross-hand の過剰適用を避ける)．
-            let mut mate_len = if self.or_node {
-                self.len
-            } else {
-                MINUS1_MATE_LEN
-            };
-            let mut amount: SearchAmount = 1;
-            for &ir in &self.idx {
-                let r = self.results[ir as usize];
-                amount = amount.max(r.amount());
-                if self.or_node {
-                    if r.len() < mate_len {
-                        mate_len = r.len();
-                    }
-                } else {
-                    // AND-proven max-resistance．透過中合い (chain マス) への合駒 drop 子は
-                    // 無駄合いゆえ `sub(2)` (末尾 `+1` 後に `r.len()-1` = 取り返し後局面の手数 =
-                    // 無駄合い-free)．非中合い子は通常の `r.len()`．len-budget credit と対で，AND の
-                    // 手数が無駄合いで膨らまず find_shortest が真の最短へ収束する．
-                    let cm = self.moves[ir as usize];
-                    let contrib = if cm.is_drop() && self.chain_sqs.contains(cm.to_sq()) {
-                        r.len().sub(2)
+        let amount = candidates().map(|(_, r)| r.amount()).max().unwrap_or(1);
+        let (len, hand) = if self.or_node {
+            // 不詰と言えるのは，どの王手についても不詰と分かっている手数まで．このノードに
+            // 与えられた手数を超えては言えない．
+            let len = candidates().map(|(_, r)| r.len()).fold(self.len, Ord::min);
+            let hands = candidates().map(|(m, r)| proof_hand::hand_before(board, m, r.hand()));
+            (len, proof_hand::refutation_hand(board, hands))
+        } else {
+            // 玉方は最も長引く手を選ぶ．取り返されるだけの合駒は，打つ手と取り返す手の 2 手を
+            // 手数に数えない．
+            let len = candidates()
+                .map(|(m, r)| {
+                    if m.is_drop() && self.free_interpositions.contains(m.to_sq()) {
+                        r.len().shorter_by(2)
                     } else {
                         r.len()
-                    };
-                    if contrib > mate_len {
-                        mate_len = contrib;
                     }
-                }
-            }
-            amount = amount.saturating_add(self.moves.len().max(1) as SearchAmount - 1);
-            // lose の hand: OR=DisproofHandSet(子の before_hand 反証駒 min)+remove_if /
-            // AND=ProofHandSet(子の証明駒 max)+add_if．
-            let hand = if self.or_node {
-                let mut set = crate::dfpn::proof_hand::DisproofHandSet::new();
-                for &ir in &self.idx {
-                    let r = self.results[ir as usize];
-                    let cm = self.moves[ir as usize];
-                    let cdh = crate::dfpn::proof_hand::before_hand(board, cm, r.hand());
-                    set.update(&cdh);
-                }
-                set.get(board)
-            } else {
-                let mut set = crate::dfpn::proof_hand::ProofHandSet::new();
-                for &ir in &self.idx {
-                    let ch = self.results[ir as usize].hand();
-                    dump_hand_child(board, self.moves[ir as usize], &ch);
-                    set.update(&ch);
-                }
-                set.get(board)
-            };
-            // OR lose=disproven(false) / AND lose=proven(true)．
-            dump_hand(board, !self.or_node, &hand);
-            SearchResult::make_final(!self.or_node, hand, mate_len.add(1), amount)
-        } else {
-            self.current_result_unknown()
-        }
-    }
-
-    // ---- 閾値 ----
-    fn get_second_phi(&self) -> PnDn {
-        if self.idx.len() <= self.excluded_moves + 1 {
-            return K_INFINITE_PN_DN;
-        }
-        self.results[self.idx[self.excluded_moves + 1] as usize].phi(self.or_node)
-    }
-    fn new_thdelta_for_best_move(&self, thdelta: PnDn) -> PnDn {
-        let mut delta_except_best = self.sum_delta_except_best;
-        if self.moves.len() > self.idx.len() {
-            let penalty = ((self.moves.len() - self.idx.len()) / 8).max(1) as PnDn;
-            delta_except_best = clamp_pn_dn(delta_except_best + penalty);
-        }
-        if self.sum_mask.test(self.idx[self.excluded_moves] as usize) {
-            delta_except_best = clamp_pn_dn(delta_except_best + self.max_delta_except_best);
-        }
-        if thdelta >= delta_except_best {
-            clamp_pn_dn(thdelta - delta_except_best)
-        } else {
-            0
-        }
-    }
-    /// 子に渡す (pn, dn) 閾値．
-    ///
-    /// 子 φ 予算は `2nd_phi + 2nd_phi/8 + 1` (ノード内 1+ε, ε=1/8)．標準式 `2nd_phi + 1`
-    /// より best child の切替 (seesaw) と閾値反復の再展開が減る．
-    /// 閾値は df-pn の健全性に影響しない (効率のみ)．健全性は STRICT verify (authoritative)
-    /// が担保する．
-    pub(super) fn front_pn_dn_thresholds(&self, thpn: PnDn, thdn: PnDn) -> (PnDn, PnDn) {
-        let (thphi, thdelta) = if self.or_node {
-            (thpn, thdn)
-        } else {
-            (thdn, thpn)
+                })
+                .fold(MateLen::BELOW_ZERO, Ord::max);
+            let hands = candidates().map(|(m, r)| {
+                dump_hand_child(board, m, &r.hand());
+                r.hand()
+            });
+            (len, proof_hand::proof_hand(board, hands))
         };
-        let second = self.get_second_phi();
-        let relaxed = clamp_pn_dn(second.saturating_add(second / 8).saturating_add(1));
-        let child_thphi = thphi.min(relaxed);
-        let child_thdelta = self.new_thdelta_for_best_move(thdelta);
-        if self.or_node {
-            (child_thphi, child_thdelta)
-        } else {
-            (child_thdelta, child_thphi)
-        }
-    }
-
-    /// δ 一時変数 (sum_delta_except_best / max_delta_except_best) を全再計算する．
-    fn recalc_delta(&mut self) {
-        self.sum_delta_except_best = 0;
-        self.max_delta_except_best = 0;
-        for k in (self.excluded_moves + 1)..self.idx.len() {
-            let raw = self.idx[k] as usize;
-            let delta_i = self.results[raw].delta(self.or_node);
-            if self.sum_mask.test(raw) {
-                self.sum_delta_except_best = clamp_pn_dn(self.sum_delta_except_best + delta_i);
-            } else {
-                self.max_delta_except_best = self.max_delta_except_best.max(delta_i);
-            }
-        }
-    }
-
-    // ---- resort (lower_bound + rotate による 1 要素の再挿入) ----
-    /// 先頭 [excluded_moves] を [excluded_moves+1, end) の整列済列へ挿入する．
-    fn resort_front(&mut self) {
-        if self.idx.len() > self.excluded_moves + 1 {
-            let front = self.idx[self.excluded_moves];
-            let lo = self.excluded_moves + 1;
-            let rel =
-                self.idx[lo..].partition_point(|&x| self.compare_idx(x, front) == Ordering::Less);
-            let itr = lo + rel;
-            self.idx[self.excluded_moves..itr].rotate_left(1);
-        }
-    }
-    /// 末尾を [excluded_moves, end-1) の整列済列へ挿入する．
-    fn resort_back(&mut self) {
-        if self.idx.len() > self.excluded_moves + 1 {
-            let back = self.idx[self.idx.len() - 1];
-            let lo = self.excluded_moves;
-            let hi = self.idx.len() - 1;
-            let rel =
-                self.idx[lo..hi].partition_point(|&x| self.compare_idx(x, back) == Ordering::Less);
-            let itr = lo + rel;
-            self.idx[itr..].rotate_right(1);
-        }
-    }
-    /// [0, excluded_moves] の末尾を前半整列済列へ挿入する．
-    fn resort_excluded_back(&mut self) {
-        if self.excluded_moves > 0 {
-            let val = self.idx[self.excluded_moves];
-            let rel = self.idx[..self.excluded_moves]
-                .partition_point(|&x| self.compare_idx(x, val) == Ordering::Less);
-            self.idx[rel..self.excluded_moves + 1].rotate_right(1);
-        }
-    }
-
-    /// 最善子の結果を反映する．TT 書き込みは単一所有権の都合で探索ループ側に委ねる．
-    /// ここでは局所状態 (results/idx/sum_mask/δ 一時変数/excluded_moves) のみ更新する．
-    pub(super) fn update_best_child(&mut self, search_result: SearchResult) {
-        let old_i_raw = self.idx[self.excluded_moves] as usize;
-        self.results[old_i_raw] = search_result;
-        if !search_result.is_final() && search_result.delta(self.or_node) >= K_FORCE_SUM_PN_DN {
-            self.sum_mask.reset(old_i_raw);
-        }
-
-        if search_result.phi(self.or_node) == 0 {
-            // 後から見つかった手の方が良いかもしれないので前半を整列し直す
-            self.resort_excluded_back();
-            if self.excluded_moves >= (self.multi_pv as usize).saturating_sub(1) {
-                return;
-            }
-            self.excluded_moves += 1;
-            if self.excluded_moves >= self.moves.len() {
-                return;
-            }
-        }
-
-        let has_dml_next = self.dml_next[old_i_raw] >= 0;
-        if search_result.is_final() && has_dml_next {
-            if search_result.delta(self.or_node) == 0 {
-                self.resort_front();
-            }
-            // 後回しにした手を復活させる
-            let mut curr = self.dml_next[old_i_raw];
-            while curr >= 0 {
-                let cur_raw = curr as usize;
-                self.idx.push(cur_raw as u32);
-                self.resort_back();
-                if self.results[cur_raw].delta(self.or_node) > 0 {
-                    break; // まだ結論の出ていない子がいた
-                }
-                curr = self.dml_next[cur_raw];
-            }
-            self.recalc_delta();
-        } else {
-            if search_result.phi(self.or_node) > 0 {
-                // 旧 best が delta_except_best へ加わるので差分計算
-                let old_is_sum_delta = self.sum_mask.test(old_i_raw);
-                if old_is_sum_delta {
-                    self.sum_delta_except_best = clamp_pn_dn(
-                        self.sum_delta_except_best + self.results[old_i_raw].delta(self.or_node),
-                    );
-                } else {
-                    self.max_delta_except_best = self
-                        .max_delta_except_best
-                        .max(self.results[old_i_raw].delta(self.or_node));
-                }
-                self.resort_front();
-            }
-            let new_i_raw = self.idx[self.excluded_moves] as usize;
-            let new_delta = self.results[new_i_raw].delta(self.or_node);
-            let new_is_sum_delta = self.sum_mask.test(new_i_raw);
-            if new_is_sum_delta {
-                self.sum_delta_except_best = self.sum_delta_except_best.saturating_sub(new_delta);
-            } else if new_delta < self.max_delta_except_best {
-                // new_best を抜いても max_delta_except_best は不変
-            } else {
-                // max_delta の再計算が必要
-                self.recalc_delta();
-            }
-        }
+        dump_hand(board, !self.or_node, &hand);
+        SearchResult::make_final(
+            !self.or_node,
+            hand,
+            len.longer_by(1),
+            self.amount_with(amount.max(1)),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::HAND_KINDS;
 
-    fn unk(pn: PnDn, dn: PnDn) -> SearchResult {
+    const NO_HAND: Hand = [0; HAND_KINDS];
+
+    fn unknown((pn, dn): (PnDn, PnDn)) -> SearchResult {
         SearchResult::make_unknown(pn, dn, MateLen::from_len(10), 1, BitSet64::full())
     }
-    fn proven() -> SearchResult {
-        SearchResult::make_final(true, [0; crate::types::HAND_KINDS], MateLen::from_len(3), 1)
+    fn mate() -> SearchResult {
+        SearchResult::make_final(true, NO_HAND, MateLen::from_len(3), 1)
+    }
+    fn no_mate() -> SearchResult {
+        SearchResult::make_final(false, NO_HAND, MateLen::from_len(3), 1)
     }
 
-    /// n 子・全 sum・deferred/DML 無しの OR node を構築する helper．
-    fn or_node(child_pn_dn: &[(PnDn, PnDn)]) -> LocalExpansion {
-        let n = child_pn_dn.len();
-        let moves: Vec<Move> = (0..n as u32).map(Move).collect();
-        let evals: Vec<i32> = (0..n as i32).collect();
-        let results: Vec<SearchResult> = child_pn_dn.iter().map(|&(p, d)| unk(p, d)).collect();
-        let idx: Vec<u32> = (0..n as u32).collect();
-        LocalExpansion::from_parts(
-            true,
-            MateLen::from_len(10),
-            moves,
-            evals,
-            vec![],
+    /// 子の結果と列の番号からノードを作る．`waiting` の子は候補に入れない．
+    fn node(
+        or_node: bool,
+        results: Vec<SearchResult>,
+        chains: &[u8],
+        waiting: &[u32],
+    ) -> ExpandedNode {
+        let n = results.len() as u32;
+        let children = Children {
+            moves: (0..n).map(Move).collect(),
+            evals: (0..n as i32).collect(),
+            contexts: Vec::new(),
             results,
-            idx,
+            chains: chains.to_vec(),
+            order: (0..n).filter(|c| !waiting.contains(c)).collect(),
+        };
+        ExpandedNode::new(
+            or_node,
+            MateLen::from_len(10),
+            (0, NO_HAND),
+            children,
             BitSet64::full(),
             false,
-            vec![-1; n],
-            1,
+            Bitboard::EMPTY,
         )
     }
-
-    #[test]
-    fn or_aggregate_min_pn_sum_dn() {
-        // OR: pn = min child pn, dn = sum child dn．
-        let e = or_node(&[(5, 3), (2, 4), (9, 1)]);
-        assert_eq!(e.get_pn(), 2); // min pn
-        assert_eq!(e.get_dn(), 3 + 4 + 1); // sum dn (best の dn + sum_delta_except_best)
+    fn or_node(pn_dn: &[(PnDn, PnDn)]) -> ExpandedNode {
+        let results = pn_dn.iter().copied().map(unknown).collect();
+        node(true, results, &vec![NO_CHAIN; pn_dn.len()], &[])
+    }
+    fn pn_dn(node: &ExpandedNode) -> (PnDn, PnDn) {
+        node.swap_for_side((node.phi(), node.delta()))
     }
 
     #[test]
-    fn front_thresholds_or_second_phi() {
-        // best=pn2, second=pn5 => child_thphi = min(thpn, second + second/8 + 1) = min(100, 6) = 6．
-        let e = or_node(&[(5, 3), (2, 4), (9, 1)]);
-        let (cthpn, cthdn) = e.front_pn_dn_thresholds(100, 1000);
-        assert_eq!(cthpn, 6); // min(100, second_phi(5) + 5/8(=0) + 1)
-                              // child_thdelta = thdn - sum_delta_except_best(他子 dn = 3+1=4) = 1000-4 = 996．
-        assert_eq!(cthdn, 996);
-
-        // second が大きいと乗算緩和が効く: second=16 => 16 + 16/8 + 1 = 19．
-        let e2 = or_node(&[(16, 3), (2, 4)]);
-        let (cthpn2, _) = e2.front_pn_dn_thresholds(100, 1000);
-        assert_eq!(cthpn2, 19);
+    fn attacker_takes_smallest_pn_and_sums_dn() {
+        assert_eq!(pn_dn(&or_node(&[(5, 3), (2, 4), (9, 1)])), (2, 8));
     }
 
     #[test]
-    fn update_best_child_recalcs_delta_after_resort() {
-        // best=pn2 を pn8 へ更新 => 別の子が best になり，sum_delta を再計算する必要がある．
+    fn defender_takes_smallest_dn_and_sums_pn() {
+        let results = [(5, 3), (2, 4), (9, 1)].map(unknown).to_vec();
+        assert_eq!(pn_dn(&node(false, results, &[NO_CHAIN; 3], &[])), (16, 1));
+    }
+
+    #[test]
+    fn children_outside_the_sum_count_only_once() {
+        let mut e = or_node(&[(5, 3), (2, 4), (9, 7), (8, 6)]);
+        e.sum_mask.reset(2);
+        e.sum_mask.reset(3);
+        e.tally_rest();
+        assert_eq!(e.delta(), 4 + 3 + 7);
+    }
+
+    #[test]
+    fn front_gets_an_eighth_more_than_the_runner_up() {
+        // 2 番目の pn は 5 → 5 + 0 + 1．dn は他の子の 3 + 1 を除いた残り．
+        let e = or_node(&[(5, 3), (2, 4), (9, 1)]);
+        assert_eq!(e.front_thresholds((100, 1000)), (6, 996));
+        // 2 番目の pn は 16 → 16 + 2 + 1．
+        let e = or_node(&[(16, 3), (2, 4)]);
+        assert_eq!(e.front_thresholds((100, 1000)).0, 19);
+        assert_eq!(e.front_thresholds((10, 2)), (10, 0));
+    }
+
+    #[test]
+    fn front_outside_the_sum_may_grow_to_the_largest_sibling() {
+        let mut e = or_node(&[(2, 4), (5, 3), (9, 20)]);
+        e.sum_mask.reset(0);
+        e.sum_mask.reset(2);
+        e.tally_rest();
+        // 和の側は 3 だけ．最大値の側 (20) は差し引かない．
+        assert_eq!(e.front_thresholds((100, 1000)).1, 997);
+    }
+
+    #[test]
+    fn worsened_front_gives_way_to_the_next_child() {
         let mut e = or_node(&[(5, 3), (2, 4), (9, 1)]);
-        assert_eq!(e.get_pn(), 2);
-        // best (idx 先頭 = pn2 の子) を (8, 7) へ更新．
-        e.update_best_child(unk(8, 7));
-        // 新 best = pn5 の子．OR pn = min = 5．
-        assert_eq!(e.get_pn(), 5);
-        // dn = sum of all child dn (更新後): 旧 best 7, pn5 子 3, pn9 子 1 => best(3) + others(7+1)=11．
-        assert_eq!(e.get_dn(), 3 + 7 + 1);
+        e.record_front(unknown((8, 7)));
+        assert_eq!(e.front_move(), Move(0));
+        assert_eq!(pn_dn(&e), (5, 3 + 7 + 1));
+        assert_eq!(e.children.order, [0, 1, 2]);
     }
 
     #[test]
-    fn deferred_penalty_inflates_delta() {
-        // moves=5 だが idx=3 (2 手 deferred) => penalty = max(2/8,1)=1 が sum_delta へ加算．
-        let moves: Vec<Move> = (0..5u32).map(Move).collect();
-        let evals: Vec<i32> = (0..5i32).collect();
-        let results: Vec<SearchResult> = vec![unk(2, 4), unk(5, 3), unk(9, 1)];
-        let idx: Vec<u32> = vec![0, 1, 2];
-        let e = LocalExpansion::from_parts(
-            true,
-            MateLen::from_len(10),
-            moves,
-            evals,
-            vec![],
-            results,
-            idx,
-            BitSet64::full(),
-            false,
-            vec![-1; 3],
-            1,
-        );
-        // dn = best dn(4) + others(3+1) + deferred penalty(1) = 9．
-        assert_eq!(e.get_dn(), 4 + 3 + 1 + 1);
-    }
-
-    #[test]
-    fn proven_child_makes_or_node_proven() {
-        // OR node + multi_pv=1: 子が 1 つ proven (φ=0) になれば node 自体が proven．
-        // excluded_moves(0) >= multi_pv(1)-1 で return し，front=proven 子のまま get_phi=0．
+    fn mating_child_settles_the_node() {
         let mut e = or_node(&[(2, 4), (5, 3), (9, 1)]);
-        e.update_best_child(proven()); // best (pn2) 子が詰み
-        assert_eq!(e.get_pn(), 0);
+        e.record_front(mate());
+        assert_eq!(e.phi(), 0);
+    }
+
+    #[test]
+    fn waiting_children_add_to_delta() {
+        let results = [(2, 4), (5, 3), (9, 1), (1, 1), (1, 1)]
+            .map(unknown)
+            .to_vec();
+        let e = node(true, results, &[0, 1, 2, 0, 0], &[3, 4]);
+        assert_eq!(e.delta(), 4 + 3 + 1 + 1);
+    }
+
+    #[test]
+    fn settled_child_lets_the_next_in_its_chain_in() {
+        // 列 0 は 0 → 2 → 4．2 には最初から結論が出ている．
+        let mut results = [(2, 4), (5, 3), (7, 1), (4, 1), (3, 2)]
+            .map(unknown)
+            .to_vec();
+        results[2] = no_mate();
+        let mut e = node(true, results, &[0, 1, 0, NO_CHAIN, 0], &[4]);
+        e.record_front(no_mate());
+        // 結論の出ている 2 を通り過ぎて 4 が入る．待っている手はもう無い．
+        assert!(e.children.order.contains(&4));
+        assert_eq!(e.deferred_delta(), 0);
+        assert_eq!(e.front_move(), Move(4));
+    }
+
+    #[test]
+    fn repetition_to_an_ancestor_is_passed_up_as_repetition() {
+        let back_to = |ply| SearchResult::make_repetition(NO_HAND, MateLen::from_len(4), 1, ply);
+        let mut board = Board::empty();
+        board.set_sfen("4k4/9/9/9/9/9/9/9/4K4 b RBGSNLP 1").unwrap();
+        let e = node(true, vec![back_to(3)], &[NO_CHAIN], &[]);
+        let passed = e.result(&board, 5);
+        assert!(passed.is_repetition());
+        assert_eq!(passed.repetition_start(), 3);
+        // 自分のところへ戻るだけなら，経路によらない不詰になる．
+        let settled = e.result(&board, 3);
+        assert!(settled.is_final() && !settled.is_repetition());
     }
 }

@@ -383,9 +383,9 @@ rust/
             ├── mod.rs
             ├── api.rs            # solve_tsume* 公開 API
             ├── solver.rs         # DfPnSolver / TsumeResult / SearchReport
-            ├── search/           # 探索本体 (mod.rs, expansion.rs, pv.rs)
+            ├── search/           # 探索本体 (mod.rs, expansion.rs, double_count.rs, pv.rs)
             ├── movegen/          # 王手・回避手生成 (mod.rs, mate1ply.rs,
-            │                     #   check_cache.rs, delayed_move_list.rs)
+            │                     #   check_cache.rs, deferral.rs)
             ├── tt/               # 置換表 (mod.rs, entry.rs)
             ├── heuristics.rs     # df-pn+ / DFPN-E 初期 pn/dn 推定
             ├── mate_len.rs       # 詰み手数境界
