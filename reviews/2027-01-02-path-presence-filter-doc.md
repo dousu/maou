@@ -1,6 +1,6 @@
 ---
-status: pending
-applied_in:
+status: applied
+applied_in: 8d07f6d4
 date: 2027-01-02
 target: [docs/design/tsume-solver/loop-ghi.md, docs/design/tsume-solver/index.md, docs/design/tsume-solver/references.md]
 risk: low
