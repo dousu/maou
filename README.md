@@ -196,3 +196,17 @@ uv run maou utility benchmark-training --detect-anomaly [...他の引数]
 `KifDataset` は `torch.from_numpy()` で
 ゼロコピー変換するため、read-only 配列を渡すと `ValueError` になります
 (`src/maou/app/learning/dataset.py:186-198`)。
+
+## ライセンス
+
+[BSD 2-Clause License](LICENSE)．
+
+### 参考にしたソフトウェアと研究
+
+- [KomoringHeights](https://github.com/komori-n/KomoringHeights): 詰将棋ソルバー
+  (`rust/maou_shogi/src/dfpn`) の全体の構成と，手数・持ち駒を使った置換表，千日手の記録，
+  似た手の後回し，合流の補正の考え方
+- [やねうら王](https://github.com/yaneurao/YaneuraOu): 1手詰判定の考え方
+- [cshogi](https://github.com/TadaoYamaoka/cshogi): 指し手や駒の番号と，CSA・KIF の読み取り結果の互換
+- [dlshogi](https://github.com/TadaoYamaoka/DeepLearningShogi): 深層学習と MCTS を使う将棋AIの構成
+- df-pn (長井歩) と，その改良 (岸本章宏ほか) の研究
