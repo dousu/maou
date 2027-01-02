@@ -16,6 +16,7 @@
 - Allis, "Searching for Solutions in Games and Artificial Intelligence" (1994)
 - Kaneko, "Parallel Depth First Proof Number Search" (AAAI 2010) — 並列方針の検討用 ([opt-proposals §11.1](optimization-proposals.md))
 - Pawlewicz & Hayward, "Scalable Parallel DFPN Search" (CG 2014) — 同上
+- Fan, Cao, Almeida & Broder, "Summary Cache: A Scalable Wide-Area Web Cache Sharing Protocol" (IEEE/ACM ToN 8(3), 2000) — 計数 Bloom filter ([loop-ghi §7.6](loop-ghi.md))
 
 > 旧版で参照していた WPN (Ueda 2008) / VPN (Saito 2006) / SNDA (Kishimoto 2010) / Deep df-pn
 > (Song Zhang 2017) は，統一 mid のコードには対応機構が無い (二重計数は δ-sum + DAG + cross-hand
