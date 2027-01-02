@@ -248,9 +248,13 @@ dfpn の **偽 1 手詰 (soundness 違反)** を疑うときは `MATE1PLY_VERIFY
 `test_false_proof_hunt` と併用すると広域スイープになる:
 
 ```bash
-SEED=1 GAMES=200 MATE1PLY_VERIFY=1 cargo test --release -p maou_shogi -- \
+GAMES=200 MATE1PLY_VERIFY=1 cargo test --release -p maou_shogi -- \
   --test-threads=1 --ignored --nocapture dfpn::tests::test_false_proof_hunt
 ```
+
+`SEED` はソルバー本体の診断出力のスイッチでもあり，付けると大量のログで大幅に遅くなる．
+種を変えて広げるときだけ，このテスト単体に付ける．時間を測るときは診断用の環境変数を付けず，
+[docs/rust-backend.md](docs/rust-backend.md) の「性能計測時の注意」に従う．
 
 dfpn テストは各々が大きな置換表 (TT) を alloc するため，**MUST `--test-threads=1`** で実行すること．
 default の並列実行は memory 制約 DevContainer (8GB) で OOM → `signal: 15 SIGTERM` となり，
