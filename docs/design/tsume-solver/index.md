@@ -10,7 +10,7 @@
 | [初期値ヒューリスティック](initial-heuristics.md) | df-pn+ 風初期化，エッジコスト，decouple，インライン 1 手詰 |
 | [転置表管理](transposition-table.md) | len-aware 単一 TT，持ち駒優越，cross-hand の親参照 (known_parent)，amount GC |
 | [TT の確保コストとライフサイクル](tt-allocation.md) | TT サイズ決定 (ノード予算との分離)，全ゼロ空 slot，`isready` 前払い，fill コストの許容判断 |
-| [ループ・GHI 対策](loop-ghi.md) | 千日手検出，経路依存反証の scope 化，dominance 枝刈り |
+| [ループ・GHI 対策](loop-ghi.md) | 千日手検出，経路依存反証の scope 化，dominance 枝刈り，探索パスの在否フィルタ |
 | [手順改善・PV 復元](move-ordering-and-pv.md) | move ordering，PV 復元 (verify_proof + build_pv) |
 | [合駒最適化](aigoma-optimization.md) | 中合いの再帰構造，似た手の後回し (deferral)，chain 対称性 |
 | [最適化案の評価](optimization-proposals.md) | 単一スレッド方針 (binding)，不採用方針 |
@@ -92,6 +92,7 @@ wheel の可搬性を binding 制約とするため，target-cpu=native ビル�
 | 21 | move ordering (move_brief_eval) | maou 独自 | [move-ordering §9.1](move-ordering-and-pv.md) |
 | 22 | PV 復元 (verify_proof + build_pv) | maou 独自 | [move-ordering §9.2](move-ordering-and-pv.md) |
 | 23 | 単一スレッド方針 (並列不採用) | maou 方針 | [opt-proposals](optimization-proposals.md) |
+| 24 | 探索パスの在否フィルタ (計数フィルタ) | Fan et al. 2000 の考え方 | [loop-ghi §7.6](loop-ghi.md) |
 
 ---
 
