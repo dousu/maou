@@ -1,6 +1,6 @@
 ---
-status: pending
-applied_in:
+status: applied
+applied_in: ffce8a9b
 date: 2027-01-02
 target: [CLAUDE.md, docs/rust-backend.md]
 risk: low
